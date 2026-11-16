@@ -15,7 +15,7 @@ export const EverroomConfigSchema = z.object({}).strict()
 export type EverroomConfig = z.infer<typeof EverroomConfigSchema>
 
 /** One reply the Engine sent for an Everroom thread. */
-interface Delivered { seq: number; id: string; thread: string; text: string; kind: OutboundMessage['kind']; ticket_id?: string; at: string }
+interface Delivered { seq: number; id: string; thread: string; text: string; kind: OutboundMessage['kind']; ticket_id?: string; reply_to?: string; at: string }
 let seq = 0
 const delivered: Delivered[] = []
 const KEEP = 500
@@ -34,7 +34,8 @@ export const everroomKind: SourceKind<EverroomConfig> = {
   channel: {
     send: async (_host, message) => {
       delivered.push({ seq: ++seq, id: message.id, thread: message.channel.thread, text: message.text, kind: message.kind,
-        ...message.ticketId ? { ticket_id: message.ticketId } : {}, at: new Date().toISOString() })
+        ...message.ticketId ? { ticket_id: message.ticketId } : {}, ...message.replyTo ? { reply_to: message.replyTo } : {},
+        at: new Date().toISOString() })
       if (delivered.length > KEEP) delivered.splice(0, delivered.length - KEEP)
       return 'sent'
     },
