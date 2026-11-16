@@ -4,14 +4,17 @@ import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
 import { agentEvents, installModelSelection, type Agent, type ModelSelection, type ModelSelectionRef } from '@deepseek-ai/dsh-agent'
 import { Session, SessionId } from '@deepseek-ai/dsh-session'
 import { ReasoningEffortId } from '@deepseek-ai/dsh-llm'
-import { initializeRoleModel } from '../src/app/role-models.ts'
+import { initializeRoleModel, reconcileRoleModel } from '../src/app/role-models.ts'
 const contexts: Context[] = []
 afterEach(async () => { await Promise.all(contexts.splice(0).map(ctx => ctx.fiber.dispose())); vi.restoreAllMocks() })
-async function fixture() {
+/** `offered` is the provider catalog the host advertises: providers mapped to the models each one still lists. */
+async function fixture(offered: Record<string, string[]> = {}) {
   const ctx = new Context(); contexts.push(ctx); await ctx.plugin(SystemPrompt)
   const resolve = vi.fn(async value => value)
   const flush = vi.fn(async () => {})
-  ctx.reflect.provide('llm', { resolveCallConfig: resolve })
+  const listProviders = vi.fn(() => Object.keys(offered).map(id => ({ id, name: id })))
+  const listModels = vi.fn(async (provider: string) => (offered[provider] ?? []).map(id => ({ id, name: id })))
+  ctx.reflect.provide('llm', { resolveCallConfig: resolve, listProviders, listModels })
   ctx.reflect.provide('sessionPersistence', { flush })
   const session = Session.create(SessionId('role-model'))
   const agent = { ctx, session } as Agent
@@ -62,4 +65,36 @@ it('inherits the host when unset and fails unavailable routes before recording a
   resolve.mockRejectedValueOnce(new Error('unknown provider'))
   await expect(initializeRoleModel(ctx, agent, { provider: 'unknown', model: 'x' })).rejects.toThrow('unknown provider')
   expect(agent.session.snapshotEvents().some(event => event.type === 'model/selection')).toBe(false)
+})
+it('moves a resumed Session onto the role model when the host no longer offers the pinned one', async () => {
+  const { ctx, agent, resolve, flush } = await fixture({ everroom: ['deepseek-v4.1-flash'] })
+  agent.session.append('request/header', { header: { config: { provider: 'everroom', model: 'zai/glm-5.3' } }, reason: 'initial' })
+  expect(await reconcileRoleModel(ctx, agent, { provider: 'everroom', model: 'deepseek-v4.1-flash' })).toBe(true)
+  expect(resolve).toHaveBeenCalledWith({ provider: 'everroom', model: 'deepseek-v4.1-flash' })
+  expect(agent.session.snapshotEvents().filter(event => event.type === 'model/selection')).toMatchObject([
+    { data: { provider: 'everroom', model: 'deepseek-v4.1-flash' } },
+  ])
+  expect(flush).toHaveBeenCalled()
+})
+it('leaves a resumed Session on a model the host still offers', async () => {
+  const { ctx, agent, resolve } = await fixture({ everroom: ['a', 'b'] })
+  agent.session.append('request/header', { header: { config: { provider: 'everroom', model: 'a' } }, reason: 'initial' })
+  expect(await reconcileRoleModel(ctx, agent, { provider: 'everroom', model: 'b' })).toBe(false)
+  expect(resolve).not.toHaveBeenCalled()
+})
+it('falls back to the deployment default when no role model is configured', async () => {
+  const { ctx, agent } = await fixture({ everroom: ['new'] })
+  ctx.reflect.provide('agentDefaultModel', { currentSelection: () => ({ provider: 'everroom', model: 'new' }) })
+  agent.session.append('request/header', { header: { config: { provider: 'everroom', model: 'gone' } }, reason: 'initial' })
+  expect(await reconcileRoleModel(ctx, agent, null)).toBe(true)
+  expect(agent.session.snapshotEvents().filter(event => event.type === 'model/selection')[0]?.data)
+    .toEqual({ provider: 'everroom', model: 'new' })
+})
+it('waits for a first request before reconciling, and appends one selection per move', async () => {
+  const { ctx, agent, resolve } = await fixture({ everroom: ['new'] })
+  expect(await reconcileRoleModel(ctx, agent, { provider: 'everroom', model: 'new' })).toBe(false)
+  agent.session.append('request/header', { header: { config: { provider: 'everroom', model: 'gone' } }, reason: 'initial' })
+  expect(await reconcileRoleModel(ctx, agent, { provider: 'everroom', model: 'new' })).toBe(true)
+  expect(await reconcileRoleModel(ctx, agent, { provider: 'everroom', model: 'new' })).toBe(false)
+  expect(resolve).toHaveBeenCalledTimes(1)
 })
