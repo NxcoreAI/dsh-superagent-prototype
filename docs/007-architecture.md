@@ -339,6 +339,7 @@ Some generic modules still refer directly to GitHub or Feishu:
 | `src/app/links.ts` | `sourceLink`, the page of a Trigger's message, and `candidateCard` |
 | `src/app/cards.ts` | Compact cards of Triggers, Tickets, Threads and Decisions for models, the closed set of ticket card states `TICKET_STATES`, and `textPage` |
 | `src/app/resources.ts` | `RESOURCES` and `readResource`: what `orchestrator_read` reads, for each role |
+| `src/app/memory.ts` | `AgentMemory`: the deployment's long-term store as a Session sees it — the memory card in every prompt, a ticket's recall, the `memory_search`/`memory_remember`/`memory_forget` tools, and the task memory written when a ticket ends; off unless `EVERROOM_MEMORY_URL` and `EVERROOM_MEMORY_TOKEN` are set |
 | `src/app/tools/tool.ts` | The `Tool` type, `readTool`, the `orchestrator_read` of both roles, and `AcknowledgementSchema` |
 | `src/app/tools/main.ts` | The main Session's tools |
 | `src/app/tools/executor.ts` | An Executor Session's tools |
@@ -422,6 +423,7 @@ Some generic modules still refer directly to GitHub or Feishu:
 | `tests/queue.spec.ts` | The Runtime's work through the effect queue, and what earlier versions stored |
 | `tests/followups.spec.ts` | A person's follow-up on a Ticket's Thread: its notice to the main Session, the tools that act on it, what a burst costs; a worker's hand-back and context follow, and the main Session's note |
 | `tests/everroom-direct.spec.ts` | The Everroom chat's `direct` scope: a message on a Thread a Ticket has goes to the router rather than to that Ticket's worker, and a routed follow-up still reaches the Ticket it is attached to |
+| `tests/memory.spec.ts` | Long-term memory: the card a prompt carries, the tools of each role, and that the runtime runs without it when no store is configured |
 | `tests/health.spec.ts` | One health entry per part, each cleared by its own next success |
 | `tests/delivery.spec.ts` | `AgentDelivery` |
 | `tests/retry-health.spec.ts`, `tests/role-models.spec.ts` | Model budget retries, and the models of the two roles |
