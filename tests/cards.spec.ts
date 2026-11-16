@@ -11,6 +11,9 @@ import { key, said, type Decision, type Thread, type Ticket, type Trigger } from
  * Words no text may use, tool names and schema options are checked in tests/model-surface.spec.ts.
  */
 const RULES: [rule: string, file: string, says: string[], gone?: string[]][] = [
+  ['A question a chat settles is answered, not ticketed', 'dispatch',
+    ['answer with orchestrator_reply purpose=answer and that trigger_id, then ignore the candidate',
+      'Accept when the person asks for something to be made, changed, checked or produced']],
   ['A message attaches to a ticket only on an explicit pointer', 'dispatch',
     ['Attach only when the message points at that ticket explicitly', 'A message on a similar subject is a new request: accept or ignore it, never attach it.']],
   ['An Executor drops an attached thread it finds unrelated, without replying there', 'work',

@@ -64,8 +64,14 @@ export class Replies extends EnginePart {
   private answer(request: Exclude<ReplyRequest, { purpose: 'acknowledgement' }>): Reply {
     const trigger = request.triggerId ? this.repo.triggers.get(request.triggerId) : undefined
     if (request.triggerId && !trigger) throw new UserError('unknownTrigger')
+    // The ticket an answer belongs to is the one the Trigger reached as its work — it started it, it was fanned out to it, or
+    // the main Session attached it — never one that merely subscribes to its Thread: a chat that routes every message keeps its
+    // Threads subscribed, and a question there is not a ticket's to answer.
+    const fanout = trigger ? this.repo.triggers.disposition(trigger.id)?.fanout ?? [] : []
+    const owns = (item: Ticket) => trigger !== undefined && (item.origin.triggerId === trigger.id || fanout.includes(item.id)
+      || item.inputs.some(input => input.kind === 'trigger' && input.triggerId === trigger!.id))
     const ticket = request.ticketId ? this.require(request.ticketId)
-      : trigger ? this.repo.tickets.list().find(item => this.reaches(item, trigger)) : undefined
+      : trigger ? this.repo.tickets.list().find(owns) : undefined
     if (request.purpose === 'result') {
       const outcome = ticket && ticketOutcome(ticket)
       const reported = !!ticket && liveTicket(ticket) && latestAssignment(ticket)?.report?.state === 'ready'

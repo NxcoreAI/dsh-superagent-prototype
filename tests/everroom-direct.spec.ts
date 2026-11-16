@@ -58,3 +58,14 @@ it('keeps the thread subscribed after routing, and a routed follow-up still reac
   await h.runtime.idle()
   expect(h.candidates()).toContain(third.id)
 })
+
+it('answers a routed question without a ticket, though the ticket on the thread still subscribes to it', async () => {
+  h = await started()
+  await h.acceptedTicket(ask('1', '在任务目录新建 hi.txt'))
+  const question = ask('2', '今天有什么要注意的')
+  h.runtime.receive(question)
+  await h.runtime.idle()
+  // Nobody took the message up, so the main Session answers it itself: the subscription alone does not make it a ticket's.
+  expect(await h.runTool(h.runtime.masterId, 'orchestrator_reply', { purpose: 'answer', trigger_id: question.id, text: '今天没有要紧事。' }))
+    .toMatchObject({ status: expect.any(String) })
+})

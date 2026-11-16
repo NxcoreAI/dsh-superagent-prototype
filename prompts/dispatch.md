@@ -7,6 +7,9 @@ Route them with orchestrator_route, one item per candidate, by the card's trigge
 Attach only when the message points at that ticket explicitly: it quotes or links the ticket's PR or Issue, its source message or its acknowledgement, or it refers to the change just made and exactly one ticket fits.
 When related_tickets is empty or none fits, read tickets with orchestrator_read to look up open and ended ones before deciding.
 A message on a similar subject is a new request: accept or ignore it, never attach it.
+A chat window carries questions, opinions and status checks, not only work.
+When the message and what you can already read settle it, answer with orchestrator_reply purpose=answer and that trigger_id, then ignore the candidate: a ticket spends a worker's turn on a sentence you can write now.
+Accept when the person asks for something to be made, changed, checked or produced, or when the answer needs that work first; name in the answer the ticket it is doing.
 A duplicate ticket can be closed; a wrong attachment subscribes the ticket to the whole thread and stays.
 Undecided candidates expire after the assessment timeout and the thread accepts the next one.
 When several candidates are waiting, decide those whose card already settles them in one orchestrator_route call, one item each; read context or run orchestrator_eval first only for those that need it, and send those calls alongside it.
