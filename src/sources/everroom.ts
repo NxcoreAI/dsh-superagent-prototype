@@ -9,6 +9,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http'
 import type { OutboundMessage, Trigger } from '../core/index.ts'
 import { sourceContext, type SourceContext } from './host.ts'
 import type { ChannelLink, SourceKind } from './kind.ts'
+import { registerActivity, type ActivityLog } from './everroom-activity.ts'
 
 export const SOURCE = 'everroom'
 export const EverroomConfigSchema = z.object({}).strict()
@@ -57,12 +58,16 @@ export const Config = s.object({
 
 export function apply(ctx: Context, config: { token: string }): void {
   ctx.effect(() => ctx.orchestrator.sources.register(everroomKind), 'everroom: source kind')
+  // 过程流：总管和任务 Agent 在想什么、调了什么工具。聊天窗口轮询它，别只对着一个转圈。
+  let source: SourceContext | undefined
+  const activity = registerActivity(ctx, id => source?.tickets.get(id))
   ctx.effect(() => {
-    const source = sourceContext(ctx.orchestrator, everroomKind)
-    source.report('everroom', { state: 'ready', detail: '' })
+    source = sourceContext(ctx.orchestrator, everroomKind)
+    const ready = source
+    ready.report('everroom', { state: 'ready', detail: '' })
     return ctx.webServer.register({
       kind: 'prefix', path: '/everroom',
-      handler: (req, res) => { void handle(source, config.token, req, res) },
+      handler: (req, res) => { void handle(ready, config.token, activity, req, res) },
     })
   }, 'everroom: bridge route')
 }
@@ -87,9 +92,14 @@ async function body(req: IncomingMessage, maxBytes = 64 * 1024): Promise<Record<
 }
 
 /** The user's message becomes one Trigger on the thread; replies already sent wait for the Gateway's next poll. */
-async function handle(source: SourceContext, token: string, req: IncomingMessage, res: ServerResponse): Promise<void> {
+async function handle(source: SourceContext, token: string, activity: ActivityLog, req: IncomingMessage, res: ServerResponse): Promise<void> {
   if (!token || req.headers['x-everroom-bridge'] !== token) return json(res, 403, { error: 'unauthorized' })
   const url = new URL(req.url ?? '/', 'http://127.0.0.1')
+  // 过程流：`after` 是上次拿到的序号，`thread` 限定某个对话（空 = 所有）。
+  if (req.method === 'GET' && url.pathname === '/everroom/activity') {
+    const after = Number(url.searchParams.get('after') ?? 0) || 0
+    return json(res, 200, activity.read(after, url.searchParams.get('thread') ?? undefined))
+  }
   if (req.method === 'GET' && url.pathname === '/everroom/outbox') {
     const after = Number(url.searchParams.get('after') ?? 0) || 0
     const messages = delivered.filter(message => message.seq > after)
