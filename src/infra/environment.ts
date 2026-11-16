@@ -141,7 +141,8 @@ export async function verifyEnvironment(deployment: Pick<Deployment, 'github' | 
   const { github, stateDir } = deployment
   // `-z` separates fields with NUL and never quotes paths.
   const helpers = (await runAsWorker(subprocess, ['git', 'config', '-z', '--show-origin', '--get-all', 'credential.https://github.com.helper'], stateDir, AbortSignal.any([signal, AbortSignal.timeout(60_000)])).catch(() => '')).split('\0')
-  const expected = [`file:${workerGitConfig(stateDir)}`, ...(github.cli ? [credentialHelper(github.cli)] : []), '']
+  // A local deployment writes no github.com helper, so the query returns nothing at all.
+  const expected = github.cli ? [`file:${workerGitConfig(stateDir)}`, credentialHelper(github.cli), ''] : ['']
   if (helpers.join('\0') !== expected.join('\0')) throw new SetupError('gitTooOld')
 }
 

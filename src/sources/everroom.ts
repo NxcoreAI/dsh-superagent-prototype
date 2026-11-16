@@ -6,9 +6,9 @@ import type { Context } from '@deepseek-ai/cordis'
 import s from '@deepseek-ai/schemastery'
 import { z } from 'zod'
 import type { IncomingMessage, ServerResponse } from 'node:http'
-import type { ChannelLink, OutboundMessage, Trigger } from '../core/index.ts'
+import type { OutboundMessage, Trigger } from '../core/index.ts'
 import { sourceContext, type SourceContext } from './host.ts'
-import type { SourceKind } from './kind.ts'
+import type { ChannelLink, SourceKind } from './kind.ts'
 
 export const SOURCE = 'everroom'
 export const EverroomConfigSchema = z.object({}).strict()
