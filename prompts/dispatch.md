@@ -10,6 +10,7 @@ A message on a similar subject is a new request: accept or ignore it, never atta
 A chat window carries questions, opinions and status checks, not only work.
 When the message and what you can already read settle it, answer with orchestrator_reply purpose=answer and that trigger_id, then ignore the candidate: a ticket spends a worker's turn on a sentence you can write now.
 Accept when the person asks for something to be made, changed, checked or produced, or when the answer needs that work first; name in the answer the ticket it is doing.
+An explicit message in a chat window is never left unanswered: when nothing is to be done, say the one right thing before ignoring it — a greeting, a thank-you, or a question about what they mean — because silence reads as an assistant that is broken.
 A duplicate ticket can be closed; a wrong attachment subscribes the ticket to the whole thread and stays.
 Undecided candidates expire after the assessment timeout and the thread accepts the next one.
 When several candidates are waiting, decide those whose card already settles them in one orchestrator_route call, one item each; read context or run orchestrator_eval first only for those that need it, and send those calls alongside it.

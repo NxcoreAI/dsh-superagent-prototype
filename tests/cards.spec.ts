@@ -14,6 +14,8 @@ const RULES: [rule: string, file: string, says: string[], gone?: string[]][] = [
   ['A question a chat settles is answered, not ticketed', 'dispatch',
     ['answer with orchestrator_reply purpose=answer and that trigger_id, then ignore the candidate',
       'Accept when the person asks for something to be made, changed, checked or produced']],
+  ['Nothing in a chat is left unanswered, even when it needs no ticket', 'dispatch',
+    ['An explicit message in a chat window is never left unanswered', 'silence reads as an assistant that is broken']],
   ['A message attaches to a ticket only on an explicit pointer', 'dispatch',
     ['Attach only when the message points at that ticket explicitly', 'A message on a similar subject is a new request: accept or ignore it, never attach it.']],
   ['An Executor drops an attached thread it finds unrelated, without replying there', 'work',
