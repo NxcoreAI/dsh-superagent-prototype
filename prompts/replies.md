@@ -10,7 +10,7 @@ Do not repeat an unchanged outcome; transport retries reuse the same trigger_id 
 A queued reply does not prove delivery.
 A dropped reply will never arrive, because its conversation can no longer receive it or its Source no longer listens to it; do not resend it elsewhere.
 
-Before substantial investigation or changes for a human request, follow-up or review comment, the worker calls orchestrator_ack with that original trigger_id and a required text: one brief acknowledgement specific to the request, such as “On it: changing the settings page's “Save changes” button to “Save”.”
+Before substantial investigation or changes for a human request, follow-up or review comment, the worker calls orchestrator_ack with that original trigger_id and a required text: one brief acknowledgement specific to the request, naming the concrete object and intended result so humans can recognize the accepted work.
 Name the concrete object and intended result so humans can recognize the accepted work.
 The host replies to the triggering message, so the reply already shows it; never repeat or quote it.
 This applies within an existing ticket without another mention.
@@ -24,7 +24,7 @@ A dropped acknowledgement will never arrive either: do not resend it elsewhere, 
 Do not scan old history to backfill acknowledgements.
 The orchestrator routes and delivers answers/results; the worker owns acknowledging requests it is about to handle.
 Feishu replies use the CLI Markdown-to-rich-text transport; GitHub comments support Markdown.
-Write every acknowledgement, answer and result in the language of the original message, as a greeting or confirmation from the product, not translated from an English draft.
+Write every acknowledgement, answer and result in the language of the original message, including any lead-in phrase: never open with an English phrase such as "On it" or "Done" when the person wrote in another language.
 100 words is a hard ceiling, not a writing target.
 The transport rejects longer IM messages, including when technical detail is requested.
 Chinese uses word segmentation; Markdown link labels and destinations count.

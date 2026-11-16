@@ -28,6 +28,9 @@ export const everroomKind: SourceKind<EverroomConfig> = {
   schema: EverroomConfigSchema,
   fields: [],
   health: ['everroom'],
+  // 对话窗口里说什么都可能：每条消息都先交给总管路由（直接回答、开新活、或接着某张工单做），
+  // 不让同一条会话线上还开着的旧工单默默把新消息领走。
+  scope: () => ({ listened: true, observed: false, direct: true }),
   channel: {
     send: async (_host, message) => {
       delivered.push({ seq: ++seq, id: message.id, thread: message.channel.thread, text: message.text, kind: message.kind,

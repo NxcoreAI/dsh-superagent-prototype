@@ -6,8 +6,13 @@ import type { Reason } from './reasons.ts'
 /** Gate admission result: either inadmissible with a reason code, or admissible with strength and MandateBasis. */
 export type GateResult = { admissible: false; reason: string } | { admissible: true; strength: Strength; basis: MandateBasis }
 
-/** Whether a Source receives a Trigger; `observed` when it also receives messages not addressed to the agent, and `row` the receiving scope the Policy's admission table names, such as a chat. */
-export type ScopeResult = { listened: true; observed: boolean; row?: string } | { listened: false; reason: string }
+/**
+ * Whether a Source receives a Trigger; `observed` when it also receives messages not addressed to the agent, and `row` the
+ * receiving scope the Policy's admission table names, such as a chat. `direct` marks a conversational Source whose every
+ * message the main Session routes: intake never fans its Triggers out to the tickets its Threads already have, so the
+ * router decides what each message is about instead of the oldest open ticket taking it up.
+ */
+export type ScopeResult = { listened: true; observed: boolean; row?: string; direct?: true } | { listened: false; reason: string }
 /** Source configuration as the domain sees it: listening scope per trigger or per recorded Mandate basis. */
 export interface SourceScope {
   scope(input: { source: string; meta: Record<string, unknown> }): ScopeResult
