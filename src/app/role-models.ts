@@ -60,14 +60,16 @@ async function offered(ctx: Context, route: { provider: string; model: string })
   } catch { return false }
 }
 
-/** The last selection this Session recorded, if any, so a repeated reconcile appends nothing. */
-function lastSelection(agent: Agent): ModelSelection | undefined {
-  const events = agent.session.snapshotEvents()
-  for (let index = events.length - 1; index >= 0; index--) {
-    const event = events[index]!
-    if (event.type === 'model/selection') return event.data as ModelSelection
-  }
-  return undefined
+/**
+ * The route this Session will ask of next, read the way the controller reads it: a selection recorded for the next
+ * request, else the last one it requested with.
+ */
+function pinnedRoute(ctx: Context, agent: Agent): { provider: string; model: string } | undefined {
+  const projections = ctx.get('sessionProjections') as
+    | { stateOf?: (session: Agent['session'], key: string) => unknown } | undefined
+  const state = projections?.stateOf?.(agent.session, 'modelSelection') as
+    | { pending?: { provider: string; model: string } | null } | undefined
+  return state?.pending ?? agent.session.requestHeader()?.config
 }
 
 /**
@@ -78,23 +80,22 @@ function lastSelection(agent: Agent): ModelSelection | undefined {
  * without one, the deployment default does. A pin the host still offers is a deliberate choice and stays.
  */
 export async function reconcileRoleModel(ctx: Context, agent: Agent, model: RoleModel | null): Promise<boolean> {
-  const pinned = agent.session.requestHeader()?.config
+  const pinned = pinnedRoute(ctx, agent)
   if (!pinned) return false
   if (await offered(ctx, pinned)) return false
   const next = model ?? defaultModel(ctx)
   if (!next || (next.provider === pinned.provider && next.model === pinned.model)) return false
-  const recorded = lastSelection(agent)
-  if (recorded && recorded.provider === next.provider && recorded.model === next.model) return false
-  let selected: ModelSelection
   try {
-    selected = await resolveRoleModel(ctx, next)
+    // selectModel, not a bare event: it also installs the choice for the next request, which an appended event alone
+    // does not do once the Session has loaded. It saves the same route as the deployment default, which the profile
+    // composition rewrites on every start anyway.
+    const { selected } = await ctx.sessionController.selectModel({ sessionId: agent.session.id,
+      provider: next.provider, model: next.model, ...(next.reasoningEffort ? { reasoningEffort: next.reasoningEffort } : {}) })
+    ctx.logger?.info('dsh-superagent: Session %s moves from %s/%s to %s/%s', agent.id, pinned.provider, pinned.model, selected.provider, selected.model)
+    return true
   } catch (error) {
     ctx.logger?.warn('dsh-superagent: Session %s is pinned to %s/%s, which the host no longer offers, and %s/%s did not resolve: %s',
       agent.id, pinned.provider, pinned.model, next.provider, next.model, String(error))
     return false
   }
-  agent.session.append('model/selection', selected)
-  await ctx.sessionPersistence.flush()
-  ctx.logger?.info('dsh-superagent: Session %s moves from %s/%s to %s/%s', agent.id, pinned.provider, pinned.model, selected.provider, selected.model)
-  return true
 }

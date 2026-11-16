@@ -18,11 +18,29 @@ async function fixture(offered: Record<string, string[]> = {}) {
   ctx.reflect.provide('sessionPersistence', { flush })
   const session = Session.create(SessionId('role-model'))
   const agent = { ctx, session } as Agent
+  // The controller records the selection and installs it for the next request; a Session keeps it in its log.
+  const selectModel = vi.fn(async (request: { sessionId: string; provider: string; model: string; reasoningEffort?: string }) => {
+    const selected = { provider: request.provider, model: request.model,
+      ...(request.reasoningEffort ? { reasoningEffort: ReasoningEffortId(request.reasoningEffort) } : {}) }
+    session.append('model/selection', selected)
+    return { selected }
+  })
+  ctx.reflect.provide('sessionController', { selectModel })
+  // The real projection: a recorded selection is the next route until a request header settles it.
+  const stateOf = () => {
+    let pending: ModelSelection | null = null
+    for (const event of session.snapshotEvents()) {
+      if (event.type === 'model/selection') pending = event.data as ModelSelection
+      else if (event.type === 'request/header') pending = null
+    }
+    return { lastUsed: session.requestHeader()?.config ?? null, pending }
+  }
+  ctx.reflect.provide('sessionProjections', { stateOf })
   const host: ModelSelectionRef = { get current() { return session.requestHeader()?.config ?? { provider: 'host', model: 'default', reasoningEffort: ReasoningEffortId('high') } }, assembled: undefined }
   installModelSelection(ctx, host)
   const request = () => agentEvents(ctx, agent).waterfall('agent/request', { turn: 1, step: 1, signal: new AbortController().signal }, async () => ({ provider: 'seed', model: 'seed' }))
   const record = (selection: ModelSelection) => { const event = session.append('request/header', { header: { config: selection }, reason: 'initial' }); ctx.emit('session/event', session, event) }
-  return { ctx, agent, host, resolve, flush, request, record }
+  return { ctx, agent, host, resolve, flush, request, record, selectModel }
 }
 it('keeps prompt variables and initial routing on the role model without saving the host default', async () => {
   const { ctx, agent, request, record, flush } = await fixture()
@@ -67,34 +85,40 @@ it('inherits the host when unset and fails unavailable routes before recording a
   expect(agent.session.snapshotEvents().some(event => event.type === 'model/selection')).toBe(false)
 })
 it('moves a resumed Session onto the role model when the host no longer offers the pinned one', async () => {
-  const { ctx, agent, resolve, flush } = await fixture({ everroom: ['deepseek-v4.1-flash'] })
+  const { ctx, agent, selectModel } = await fixture({ everroom: ['deepseek-v4.1-flash'] })
   agent.session.append('request/header', { header: { config: { provider: 'everroom', model: 'zai/glm-5.3' } }, reason: 'initial' })
   expect(await reconcileRoleModel(ctx, agent, { provider: 'everroom', model: 'deepseek-v4.1-flash' })).toBe(true)
-  expect(resolve).toHaveBeenCalledWith({ provider: 'everroom', model: 'deepseek-v4.1-flash' })
+  expect(selectModel).toHaveBeenCalledWith({ sessionId: 'role-model', provider: 'everroom', model: 'deepseek-v4.1-flash' })
   expect(agent.session.snapshotEvents().filter(event => event.type === 'model/selection')).toMatchObject([
     { data: { provider: 'everroom', model: 'deepseek-v4.1-flash' } },
   ])
-  expect(flush).toHaveBeenCalled()
+})
+it('moves a Session whose recorded next route the host no longer offers', async () => {
+  const { ctx, agent, selectModel } = await fixture({ everroom: ['a'] })
+  agent.session.append('request/header', { header: { config: { provider: 'everroom', model: 'a' } }, reason: 'initial' })
+  // A deployment that changed its model twice leaves that earlier move recorded for the next request.
+  agent.session.append('model/selection', { provider: 'everroom', model: 'gone' })
+  expect(await reconcileRoleModel(ctx, agent, { provider: 'everroom', model: 'a' })).toBe(true)
+  expect(selectModel).toHaveBeenCalledWith({ sessionId: 'role-model', provider: 'everroom', model: 'a' })
 })
 it('leaves a resumed Session on a model the host still offers', async () => {
-  const { ctx, agent, resolve } = await fixture({ everroom: ['a', 'b'] })
+  const { ctx, agent, selectModel } = await fixture({ everroom: ['a', 'b'] })
   agent.session.append('request/header', { header: { config: { provider: 'everroom', model: 'a' } }, reason: 'initial' })
   expect(await reconcileRoleModel(ctx, agent, { provider: 'everroom', model: 'b' })).toBe(false)
-  expect(resolve).not.toHaveBeenCalled()
+  expect(selectModel).not.toHaveBeenCalled()
 })
 it('falls back to the deployment default when no role model is configured', async () => {
-  const { ctx, agent } = await fixture({ everroom: ['new'] })
+  const { ctx, agent, selectModel } = await fixture({ everroom: ['new'] })
   ctx.reflect.provide('agentDefaultModel', { currentSelection: () => ({ provider: 'everroom', model: 'new' }) })
   agent.session.append('request/header', { header: { config: { provider: 'everroom', model: 'gone' } }, reason: 'initial' })
   expect(await reconcileRoleModel(ctx, agent, null)).toBe(true)
-  expect(agent.session.snapshotEvents().filter(event => event.type === 'model/selection')[0]?.data)
-    .toEqual({ provider: 'everroom', model: 'new' })
+  expect(selectModel).toHaveBeenCalledWith({ sessionId: 'role-model', provider: 'everroom', model: 'new' })
 })
-it('waits for a first request before reconciling, and appends one selection per move', async () => {
-  const { ctx, agent, resolve } = await fixture({ everroom: ['new'] })
+it('waits for a first request before reconciling, and moves a Session once', async () => {
+  const { ctx, agent, selectModel } = await fixture({ everroom: ['new'] })
   expect(await reconcileRoleModel(ctx, agent, { provider: 'everroom', model: 'new' })).toBe(false)
   agent.session.append('request/header', { header: { config: { provider: 'everroom', model: 'gone' } }, reason: 'initial' })
   expect(await reconcileRoleModel(ctx, agent, { provider: 'everroom', model: 'new' })).toBe(true)
   expect(await reconcileRoleModel(ctx, agent, { provider: 'everroom', model: 'new' })).toBe(false)
-  expect(resolve).toHaveBeenCalledTimes(1)
+  expect(selectModel).toHaveBeenCalledTimes(1)
 })
