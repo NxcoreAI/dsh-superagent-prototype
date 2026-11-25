@@ -169,6 +169,14 @@ export function settingsPolicy(settings: Settings, sources: SourceScope): Policy
   const mode = settings.eval.mode
   /** Gate non-human triggers: only listed bots (as inferred candidates) and senderless system/CI events may pass; other bots are rejected. */
   const machineGate = (trigger: Trigger): GateResult => {
+    // Host-emitted background events (memory heartbeats, scheduled check-ins) are trusted by construction: there is no
+    // sender to check against a list or an admission table, and they can only become inferred candidates.
+    if (trigger.meta.host === true) {
+      const scope = listened(sources, trigger.source, trigger.meta)
+      if (!scope.listened) return { admissible: false, reason: 'not_human' }
+      const recorded = { source: trigger.source, scope: trigger.meta, ...scope.row === undefined ? {} : { row: scope.row } }
+      return { admissible: true, strength: 'inferred', basis: { ...recorded, via: 'host' } }
+    }
     const bot = trigger.actor.id ? listedBot(settings, trigger.actor) : undefined
     if (trigger.actor.id && !bot) return { admissible: false, reason: 'not_human' }
     const scope = listened(sources, trigger.source, trigger.meta)
@@ -219,6 +227,8 @@ export function settingsPolicy(settings: Settings, sources: SourceScope): Policy
       const rulesOn = (rules: string[] | undefined) => (rules ?? []).every(id => settings.policy.rules.some(rule => rule.enabled && rule.id === id))
       // Explicit follow-ups remain valid; inferred follow-ups require auto mode and enabled matched rules.
       if (basis.via === 'followup') return mandate.strength === 'explicit' || (mode === 'auto' && rulesOn(basis.rules))
+      // A host event's inferred candidate holds only while auto mode is active and every rule it matched is still enabled.
+      if (basis.via === 'host') return mode === 'auto' && rulesOn(basis.rules)
       // A bot's candidate holds only while the bot remains on its Source's bot list and passes the observation checks below.
       if (basis.via === 'bot' && !listedBot(settings, mandate.actor)) return false
       // An admission-table Mandate holds while the sender's current cell still grants at least the original strength.

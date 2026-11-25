@@ -11,7 +11,9 @@ const calls: { method: string; path: string; body?: Record<string, unknown> }[] 
 let card: MemoryItem[] = []
 let found: MemoryItem[] = []
 
-const item = (id: string, type: string, subject: string, text: string): MemoryItem => ({ id, type, subject, text })
+// The Gateway's rows carry both the new (slot / statement) and legacy (subject / text) names; the fake does too.
+const item = (id: string, type: string, subject: string, text: string): MemoryItem =>
+  ({ id, type, subject, text, slot: subject, statement: text })
 
 /** A stand-in for the Gateway's `/v1/memory/*`, answering from `card` and `found`. */
 async function gateway(): Promise<void> {
@@ -69,17 +71,20 @@ it('gives the main Session search, remember and forget, and writes what it is to
   found = [item('m-1', 'preference', '笔记位置', '笔记都写进 ~/notes')]
   await gateway()
   const memory = new AgentMemory()
-  expect(memory.tools().map(tool => tool.name)).toEqual(['memory_search', 'memory_remember', 'memory_forget'])
+  expect(memory.tools().map(tool => tool.name)).toEqual([
+    'memory_search', 'memory_timeline', 'memory_remember', 'memory_note', 'memory_forget', 'memory_confirm',
+    'memory_lookup', 'memory_dormant', 'memory_promote',
+  ])
   const signal = new AbortController().signal
   const search = memory.tools().find(tool => tool.name === 'memory_search')!
-  expect(await search.execute({ query: '笔记' }, signal)).toEqual({ items: [{ id: 'm-1', type: 'preference', subject: '笔记位置', text: '笔记都写进 ~/notes' }] })
+  expect(await search.execute({ query: '笔记' }, signal)).toMatchObject({ items: [{ id: 'm-1', type: 'preference', slot: '笔记位置', statement: '笔记都写进 ~/notes' }] })
   const remember = memory.tools().find(tool => tool.name === 'memory_remember')!
   expect(await remember.execute({ subject: '发布日', text: '每周四发版', type: 'fact' }, signal)).toMatchObject({ saved: true, id: 'm-new' })
   expect(calls.find(call => call.path === '/v1/memory/remember')?.body).toMatchObject({ subject: '发布日', text: '每周四发版', type: 'fact' })
   memory.dispose()
 })
 
-it('hands both Sessions a memory search, but only the main Session may write, and the store rides along with the runtime', async () => {
+it('gives both Sessions the same memory tools, so a worker can write what it just verified', async () => {
   found = [item('m-1', 'task', 'task:t-1', '建 hi.txt｜completed')]
   await gateway()
   h = await startRuntime()
@@ -88,5 +93,6 @@ it('hands both Sessions a memory search, but only the main Session may write, an
   expect(await h.runTool(h.runtime.masterId, 'memory_search', { query: 'hi.txt' })).toMatchObject({ items: [expect.objectContaining({ id: 'm-1' })] })
   const { sessionId } = await h.acceptedTicket(feishu('1', '@bot 建一个 hi.txt'))
   expect(h.tools.get(sessionId)?.has('memory_search')).toBe(true)
-  expect(h.tools.get(sessionId)?.has('memory_remember')).toBe(false)
+  expect(h.tools.get(sessionId)?.has('memory_remember')).toBe(true)
+  expect(h.tools.get(sessionId)?.has('memory_forget')).toBe(true)
 })

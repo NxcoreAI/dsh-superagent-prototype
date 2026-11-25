@@ -150,8 +150,7 @@ export class Runtime extends Service implements SourceHost {
           if (followup) sessions.relay(followup.id, followup.text)
           // Notify the ticket's conversations whenever it ends via a pull request.
           const ended = event.type === 'ticket.ended' ? store.tickets.get(event.data.ticketId) : undefined
-          // 结束的工单写一条任务记忆：之后同类活儿能被召回，人也能问「上周那个改发布脚本的活儿怎么样了」。
-          if (ended) memory.recordTicketEnd(ended)
+          // 工单结束不写记忆：工单本身就能查（tickets / ticket/<id>/result），记忆里再放一份摘要只是重复。
           if (ended && setup.configured()) {
             const request = store.triggers.get(ended.origin.triggerId)?.text ?? ''
             for (const message of pullEndNotices(ended, request, setup.deployment.repository)) outbox.send(message)

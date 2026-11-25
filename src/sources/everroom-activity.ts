@@ -3,19 +3,20 @@
  *
  * 聊天窗口只拿 outbox 里的最终回复，中间几十秒就只能对着一个转圈。DSH 本身有实时事件
  * （`agent/assistant-stream` 的模型增量、`session/event` 的工具调用与结果、`agent/status` 的忙闲），
- * 这里把它们攒成一串带序号的条目，交给 `/everroom/activity` 让本地 Gateway 轮询。
+ * 这里把它们写进宿主自己的 SQLite（orchestrator.sqlite），交给 `/everroom/activity` 让本地 Gateway 轮询。
  *
- * 只存内存：进程重启就清空（序号从 1 重新开始，响应里带 `boot` 让界面能发现），
- * 真正要留痕的东西在 outbox 和会话日志里。
+ * 不存内存：进程重启、宿主重开，已经写下的过程都还在；序号由数据库自增负责，
+ * 所以游标跨重启仍然有效，不需要把「从 0 重读」当成新的一轮。
  */
 import type { Context } from '@deepseek-ai/cordis'
 import type {} from '@deepseek-ai/dsh-agent'
+import type { DatabaseSync } from 'node:sqlite'
 import type { SourceHost } from './host.ts'
 import type { Ticket } from '../core/index.ts'
 
 /** 交给界面的过程条目；字段尽量短，界面每几百毫秒取一次。 */
 export interface ActivityEntry {
-  /** 单调递增；宿主重启后从 1 重新开始。 */
+  /** 数据库自增序号；跨宿主重启保持连续。 */
   seq: number
   at: string
   /** 哪个对话：目前都是 everroom 的 main。 */
@@ -39,18 +40,42 @@ export interface ActivityEntry {
   ok?: boolean
 }
 
-/** 内存里留多少条：够界面翻回这一轮的开头，又不至于把长思考撑爆。 */
-const KEEP = 1200
 /** 单条正文和工具参数的上限：界面只需要看个大概。 */
 const CLIP = 2000
 /** 模型增量攒这么久再发一次，别一个 chunk 一条。 */
 const THROTTLE_MS = 150
+/** 一次读多少：界面每 400ms 取一次，够跟上就不会把长会话整表拖出来。 */
+const PAGE = 400
 
 const clip = (text: string, max = CLIP): string => (text.length > max ? `${text.slice(0, max)}…` : text)
 
 export interface ActivityLog {
-  /** `after` 之后的过程条目，`thread` 为空表示所有对话。 */
-  read(after: number, thread?: string): { entries: ActivityEntry[]; cursor: number; boot: number }
+  /**
+   * 过程条目：`after` 是上一批最后一条的数据库序号，从这里往后翻；
+   * `after` 为 null 或 0（这一轮刚开始，只要一个起点）时取最新的一批。
+   * `thread` 为空表示所有对话。
+   */
+  read(after: number | null, thread?: string): { entries: ActivityEntry[]; cursor: number; boot: number }
+}
+
+interface ActivityRow {
+  seq: number
+  at: string
+  thread: string
+  role: 'orchestrator' | 'worker'
+  ticket: string | null
+  title: string | null
+  kind: ActivityEntry['kind']
+  call_id: string | null
+  name: string | null
+  text: string | null
+  args: string | null
+  ok: number | null
+}
+
+/** 宿主运行时的数据库；activity 不另开文件，直接用总管那一份。 */
+interface ActivityHost extends SourceHost {
+  readonly store?: { readonly db?: DatabaseSync }
 }
 
 interface OrchestratorRuntime extends SourceHost {
@@ -63,12 +88,38 @@ interface OrchestratorRuntime extends SourceHost {
  * 子 Agent 和维护用的会话不在这里露脸。`ticketOf` 用来把任务 Agent 挂回它那个 Everroom 对话。
  */
 export function registerActivity(ctx: Context, ticketOf: (id: string) => Ticket | undefined): ActivityLog {
-  const boot = Date.now()
-  const entries: ActivityEntry[] = []
-  let seq = 0
+  // 过程不是最后一轮才要的东西：宿主重启后还要能翻回来，所以写进总管自己的库。
+  // 序号由 SQLite 自增，跨进程连续；boot 因此固定，客户端不会再把重启当成「序号归零」。
+  const boot = 0
+  const db = (ctx.orchestrator as ActivityHost).store?.db
+  if (!db) {
+    ctx.logger?.warn('everroom activity: orchestrator database unavailable; activity is not recorded')
+    return { read: (after) => ({ entries: [], cursor: after ?? 0, boot }) }
+  }
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS everroom_activity (
+      seq INTEGER PRIMARY KEY AUTOINCREMENT,
+      at TEXT NOT NULL,
+      thread TEXT NOT NULL,
+      role TEXT NOT NULL,
+      ticket TEXT,
+      title TEXT,
+      kind TEXT NOT NULL,
+      call_id TEXT,
+      name TEXT,
+      text TEXT,
+      args TEXT,
+      ok INTEGER
+    );
+    CREATE INDEX IF NOT EXISTS idx_everroom_activity_thread ON everroom_activity(thread, seq);
+  `)
+  const insert = db.prepare(`INSERT INTO everroom_activity
+    (at, thread, role, ticket, title, kind, call_id, name, text, args, ok)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
   const push = (entry: Omit<ActivityEntry, 'seq' | 'at'>): void => {
-    entries.push({ seq: ++seq, at: new Date().toISOString(), ...entry })
-    if (entries.length > KEEP) entries.splice(0, entries.length - KEEP)
+    insert.run(new Date().toISOString(), entry.thread, entry.role, entry.ticket ?? null, entry.title ?? null,
+      entry.kind, entry.callId ?? null, entry.name ?? null, entry.text ?? null, entry.args ?? null,
+      entry.ok === undefined ? null : entry.ok ? 1 : 0)
   }
   const runtime = ctx.orchestrator as OrchestratorRuntime
   /** 会话 → 对话与角色；不是这两路会话就返回 undefined。 */
@@ -167,9 +218,28 @@ export function registerActivity(ctx: Context, ticketOf: (id: string) => Ticket 
 
   return {
     read(after, thread) {
-      const list = entries.filter(entry => entry.seq > after && (!thread || entry.thread === thread))
-      const shown = list.slice(0, 400)
-      return { entries: shown, cursor: shown.at(-1)?.seq ?? after, boot }
+      const latest = after === null || after <= 0
+      const filter = [thread ? 'thread = ?' : '', latest ? '' : 'seq > ?'].filter(Boolean).join(' AND ')
+      const params: Array<string | number> = []
+      if (thread) params.push(thread)
+      if (!latest && after !== null) params.push(after)
+      const sql = `SELECT seq, at, thread, role, ticket, title, kind, call_id, name, text, args, ok
+        FROM everroom_activity${filter ? ` WHERE ${filter}` : ''}
+        ORDER BY seq ${latest ? 'DESC' : 'ASC'} LIMIT ${PAGE}`
+      const raw = db.prepare(sql).all(...params) as unknown as ActivityRow[]
+      const found = latest ? raw.reverse() : raw
+      const entries = found.map((row) => {
+        const entry: ActivityEntry = { seq: row.seq, at: row.at, thread: row.thread, role: row.role, kind: row.kind }
+        if (row.ticket) entry.ticket = row.ticket
+        if (row.title) entry.title = row.title
+        if (row.call_id) entry.callId = row.call_id
+        if (row.name) entry.name = row.name
+        if (row.text) entry.text = row.text
+        if (row.args) entry.args = row.args
+        if (row.ok !== null) entry.ok = row.ok === 1
+        return entry
+      })
+      return { entries, cursor: entries.at(-1)?.seq ?? (latest ? 0 : after ?? 0), boot }
     },
   }
 }

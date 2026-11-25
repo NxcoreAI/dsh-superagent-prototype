@@ -369,7 +369,7 @@ Some generic modules still refer directly to GitHub or Feishu:
 | `src/sources/github-channel.ts` | The GitHub Channel: comments and review thread replies, `sent` or `gone` |
 | `src/sources/github-read.ts` | CI snapshots, repository reads, the `github/` resources, and `githubThreadContext`: an Issue's or pull request's conversation by page |
 | `src/sources/everroom.ts` | The Everroom kind and plugin entry, exported as `./everroom-watch`: the desktop chat's messages in, and the orchestration's replies polled out; its scope is `direct`, so the main Session routes every message instead of an open ticket taking it up |
-| `src/sources/everroom-activity.ts` | The Everroom activity stream: what the main and worker Sessions are doing right now — reasoning and text deltas, tool calls with their arguments, results and busy/idle — as a numbered in-memory log the chat polls at `/everroom/activity`, so a waiting turn shows live progress instead of a spinner |
+| `src/sources/everroom-activity.ts` | The Everroom activity stream: what the main and worker Sessions are doing right now — reasoning and text deltas, tool calls with their arguments, results and busy/idle — as numbered rows in the orchestrator SQLite database the chat polls at `/everroom/activity`, so a waiting turn shows live progress instead of a spinner |
 | `src/sources/feishu.ts` | The Feishu kind and plugin entry, exported as `./feishu-watch` |
 | `src/sources/feishu-trigger.ts` | Feishu messages as Triggers, by one rule for live events, history pages and topic pages |
 | `src/sources/feishu-loops.ts` | The Feishu loops: the event consumer, history recovery, chat names and polling of subscribed topics |

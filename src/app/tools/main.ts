@@ -14,6 +14,11 @@ import type { Settings } from '../settings.ts'
 import type { Store } from '../store.ts'
 import { AcknowledgementSchema, readTool, tool, type Tool } from './tool.ts'
 
+/** A field one purpose needs; a missing one is the caller's error, answered as a tool refusal. */
+function needed<T>(value: T | undefined, name: string, purpose = 'progress'): T {
+  if (value === undefined || value === '') throw new Error(`${name} is required for purpose=${purpose}`)
+  return value
+}
 const RoutingNoteSchema = z.string().trim()
   .refine(text => wordCount(text) <= NOTE_WORDS, `Routing note must not exceed ${NOTE_WORDS} words (Chinese uses word segmentation). Shorten it; do not split it across deliveries.`)
   .describe(`Optional routing background or explicit human constraint, at most ${NOTE_WORDS} words. Never add implementation instructions or replace the original source.`)
@@ -222,17 +227,23 @@ export function mainTools(host: MainToolsHost, agent: Agent): Tool[] {
     }),
     tool({
       name: 'orchestrator_reply',
-      description: `Send an answer to a human question, a ready result, or attention requiring human action, as the replies section says; the gate refuses anything else, such as progress. purpose=result needs a ticket in person/review after a ready report, a completed or merged one, or a dropped one whose matched rule asks for a closing message. Feishu IM limit: ${IM_WORDS} words; the Everroom desktop chat has no word limit, so give the whole answer the question needs there.`,
+      description: `Send a human-facing message as the replies section says; the gate refuses anything else. purposes: answer (an original human question), result (a ready or finished ticket), attention (needs human action), progress (answers a ticket_heartbeat; needs ticket_id and heartbeat_id), notice (a background event such as memory_heartbeat; needs trigger_id, only when presence says to speak). Feishu IM has a word limit; the Everroom chat has none — give the whole answer there.`,
       schema: z.object({
-        trigger_id: z.string().optional().describe('The original human question, for an answer only.'),
+        trigger_id: z.string().optional().describe('The original human question, for an answer; a background event, for a notice.'),
         ticket_id: z.string().optional(),
-        purpose: z.enum(['answer', 'result', 'attention']),
+        purpose: z.enum(['answer', 'result', 'attention', 'progress', 'notice']),
+        heartbeat_id: z.string().optional().describe('progress: the heartbeat_id it answers.'),
         human_action: z.string().trim().min(1).optional().describe('Required for attention: the ticket\'s current attention question.'),
         text: z.string().min(1).max(20000),
       }).strict(),
       execute: async args => {
-        const reply = host.engine.reply({ purpose: args.purpose, text: args.text, ...(args.trigger_id ? { triggerId: args.trigger_id } : {}),
-          ...(args.ticket_id ? { ticketId: args.ticket_id } : {}), ...(args.human_action ? { question: args.human_action } : {}) })
+        const reply = args.purpose === 'progress'
+          ? host.engine.reply({ purpose: 'progress', text: args.text, ticketId: needed(args.ticket_id, 'ticket_id'),
+            heartbeatId: needed(args.heartbeat_id, 'heartbeat_id') })
+          : args.purpose === 'notice'
+          ? host.engine.reply({ purpose: 'notice', text: args.text, triggerId: needed(args.trigger_id, 'trigger_id', 'notice') })
+          : host.engine.reply({ purpose: args.purpose, text: args.text, ...(args.trigger_id ? { triggerId: args.trigger_id } : {}),
+            ...(args.ticket_id ? { ticketId: args.ticket_id } : {}), ...(args.human_action ? { question: args.human_action } : {}) })
         await host.sendReplies()
         return { status: host.store.replyStatus(reply.id) ?? reply.status }
       },

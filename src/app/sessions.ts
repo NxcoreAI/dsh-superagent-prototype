@@ -270,8 +270,8 @@ export class Sessions {
     if (ticket) await host.memory?.prepare(ticket).catch(() => {})
     for (const tool of host.memory?.tools(ticket) ?? []) register(tool.name, tool.description, tool.schema, tool.execute)
     if (master) {
-      binding.disposers.push(agent.ctx.tools.restrict({ allow: ['skill', 'bash', 'read', 'read_image', 'job_output', 'job_list', 'job_kill'] }),
-        agent.ctx.tools.guard(execution => noWait(execution, () => this.routed(agent))))
+      // 搜索由官方 tool-web 注入；关掉搜索时停用该插件即可，不必在业务层复制工具。
+      binding.disposers.push(agent.ctx.tools.guard(execution => noWait(execution, () => this.routed(agent))))
     } else {
       // An Executor Session keeps the profile's work tools it has, which DSH requires to be known; its own tools are not masked.
       binding.disposers.push(...this.workOnly(agent, ticket!.id))

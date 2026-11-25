@@ -1049,6 +1049,34 @@ describe('replies', () => {
     expect(h.engine.reply({ purpose: 'result', ticketId, text: 'Done' })).toMatchObject({ status: 'pending' })
     expect(h.outbox.at(-1)!.channel).toEqual(trigger('1').channel)
   })
+  it('sends one progress update per heartbeat on an open ticket, and none once it ends', () => {
+    const h = harness()
+    const ticketId = accepted(h).ticketId!
+    expect(h.engine.reply({ purpose: 'progress', ticketId, heartbeatId: 'hb-1', text: 'Still reading the chat logs.' }))
+      .toMatchObject({ status: 'pending', reused: false })
+    expect(h.outbox.at(-1)).toMatchObject({ kind: 'progress', ticketId, text: 'Still reading the chat logs.' })
+    // The same beat never sends a second message, even with new wording.
+    expect(h.engine.reply({ purpose: 'progress', ticketId, heartbeatId: 'hb-1', text: 'Different' })).toMatchObject({ reused: true })
+    expect(h.outbox.filter(message => message.kind === 'progress')).toHaveLength(1)
+    expect(h.engine.reply({ purpose: 'progress', ticketId, heartbeatId: 'hb-2', text: 'Found nine so far.' })).toMatchObject({ reused: false })
+    h.engine.stopTicket(ticketId)
+    expect(() => h.engine.reply({ purpose: 'progress', ticketId, heartbeatId: 'hb-3', text: 'x' })).toThrow(new UserError('ticketEnded'))
+  })
+  it('sends one notice to the Channel a background trigger came from, and needs no ticket or answer', () => {
+    const h = harness()
+    const beat = trigger('hb', { human: false, meta: { heartbeat: true, host: true } })
+    h.engine.receive(beat)
+    expect(h.engine.reply({ purpose: 'notice', triggerId: 'hb', text: '社区登录过期了。' }))
+      .toMatchObject({ status: 'pending', reused: false })
+    expect(h.outbox.at(-1)).toMatchObject({ kind: 'notice', channel: beat.channel, text: '社区登录过期了。', replyTo: 'hb' })
+    // The same event never sends a second notice, even with new wording.
+    expect(h.engine.reply({ purpose: 'notice', triggerId: 'hb', text: 'Different' })).toMatchObject({ reused: true })
+    expect(h.outbox.filter(message => message.kind === 'notice')).toHaveLength(1)
+    expect(() => h.engine.reply({ purpose: 'notice', triggerId: 'missing', text: 'x' })).toThrow(new UserError('unknownTrigger'))
+    const silent = trigger('nc', { channel: undefined })
+    h.engine.receive(silent)
+    expect(() => h.engine.reply({ purpose: 'notice', triggerId: 'nc', text: 'x' })).toThrow(new UserError('noChannel'))
+  })
 })
 describe('ticket commands', () => {
   it('ends a ticket by the same rule on a close and on a ready report: once no PR it opened is open, as the latest of them ended', () => {

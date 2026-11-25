@@ -86,6 +86,12 @@ describe('gate', () => {
     expect(policy.gate(feishu({ actor: { source: 'feishu', id: 'ou_guest' } }), thread(), [])).toEqual({ admissible: false, reason: 'not_a_member' })
     expect(policy.gate(unaddressed({ meta: { chatId: CHAT, direct: false, mentioned: false } }), thread(), [])).toEqual({ admissible: false, reason: 'no_mention' })
   })
+  it('admits a host-emitted background event without a sender, as an inferred candidate only', () => {
+    const event: Trigger = { ...github('someone'), actor: { source: 'github', id: 'host' }, human: false, meta: { host: true } }
+    expect(policy.gate(event, thread(), [])).toMatchObject({ admissible: true, strength: 'inferred', basis: { via: 'host', source: 'github' } })
+    const off = setup({ ...base, sources: { ...base.sources, github: { enabled: false, config: {} } } })
+    expect(off.policy.gate(event, thread(), [])).toEqual({ admissible: false, reason: 'not_human' })
+  })
 })
 describe('admission table', () => {
   const STRANGER = 'ou_stranger'

@@ -61,3 +61,5 @@ An incomplete draft warrants an IM handoff only for a concrete human action or a
 Never announce an unfinished PR merely because it exists.
 Do not independently investigate the remaining problems.
 Relay concrete worker blockers briefly, without forwarding internal deliberation or asking routine implementation questions.
+
+When a ticket ends or a report reveals a durable preference, current focus, relationship or boundary, update Me with the profile skill (set / set-many); otherwise leave Me alone — never open a ticket just to record it.

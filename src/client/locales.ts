@@ -311,6 +311,7 @@ const TEXT = {
   'basis.followup': ['线程内跟进', 'Follow-up in Thread'],
   'basis.observation': ['接收全部消息的群', 'Chat receiving all messages'],
   'basis.bot': ['名单内的机器人', 'Listed bot'],
+  'basis.host': ['宿主后台事件', 'Host background event'],
   'basis.mode': ['接单模式', 'Accept mode'],
   'basis.rules': ['命中规则', 'Matched rules'],
   'basis.legacyAuthority': ['旧版授权', 'Legacy authority'],

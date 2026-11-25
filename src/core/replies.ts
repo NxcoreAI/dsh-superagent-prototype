@@ -14,6 +14,12 @@ import { EnginePart } from './part.ts'
 export type ReplyRequest =
   | { purpose: 'acknowledgement'; ticketId: string; triggerId: string; text: string }
   | { purpose: 'answer' | 'result' | 'attention'; ticketId?: string; triggerId?: string; question?: string; text: string }
+  // A short unsolicited update on a live ticket, sent only after a host heartbeat asked for one; `heartbeatId` keeps it to
+  // one message per beat.
+  | { purpose: 'progress'; ticketId: string; heartbeatId: string; text: string }
+  // An unsolicited message on the Channel a background event came from (such as memory_heartbeat). It answers nothing and
+  // needs no ticket: the Trigger's Channel is the whole destination, and one notice per Trigger keeps it from repeating.
+  | { purpose: 'notice'; triggerId: string; text: string }
 /** A queued message: its id, whether it went out, and whether an earlier request had queued it already. */
 export interface Reply { id: string; status: ReplyStatus; reused: boolean }
 
@@ -62,6 +68,8 @@ export class Replies extends EnginePart {
     return { id, status: this.options.outbox.status(id) ?? 'pending', reused: existing !== undefined }
   }
   private answer(request: Exclude<ReplyRequest, { purpose: 'acknowledgement' }>): Reply {
+    if (request.purpose === 'progress') return this.progress(request)
+    if (request.purpose === 'notice') return this.notice(request)
     const trigger = request.triggerId ? this.repo.triggers.get(request.triggerId) : undefined
     if (request.triggerId && !trigger) throw new UserError('unknownTrigger')
     // The ticket an answer belongs to is the one the Trigger reached as its work — it started it, it was fanned out to it, or
@@ -95,6 +103,35 @@ export class Replies extends EnginePart {
       ticket.answers = ticket.answers.filter(item => item !== trigger.id)
       this.repo.tickets.save(ticket)
     }
+    return { id, status: this.options.outbox.status(id) ?? 'pending', reused: existing !== undefined }
+  }
+  /**
+   * Queue a short progress update on a live ticket, at most once per heartbeat: the host's heartbeat asks the main Session
+   * whether the person has waited long enough to hear where the work stands. It never answers a Trigger and never ends a
+   * ticket; a repeat of the same beat keeps the first message.
+   */
+  private progress(request: Extract<ReplyRequest, { purpose: 'progress' }>): Reply {
+    const ticket = this.require(request.ticketId)
+    if (!liveTicket(ticket)) throw new UserError('ticketEnded')
+    const channel = this.sourceChannel(ticket)
+    if (!channel) throw new UserError('noChannel')
+    const id = key('progress', ticket.id, request.heartbeatId)
+    const existing = this.options.outbox.status(id)
+    if (!existing) this.options.outbox.send({ id, channel, text: request.text, kind: 'progress', ticketId: ticket.id })
+    return { id, status: this.options.outbox.status(id) ?? 'pending', reused: existing !== undefined }
+  }
+  /**
+   * Queue an unsolicited message on the Trigger's Channel: a background event (such as memory_heartbeat) the main Session
+   * judged worth saying. It answers nothing and starts nothing, so it needs only a Channel; one notice per Trigger keeps a
+   * retry or a second call from repeating it.
+   */
+  private notice(request: Extract<ReplyRequest, { purpose: 'notice' }>): Reply {
+    const trigger = this.repo.triggers.get(request.triggerId)
+    if (!trigger) throw new UserError('unknownTrigger')
+    if (!trigger.channel) throw new UserError('noChannel')
+    const id = key('notice', trigger.id)
+    const existing = this.options.outbox.status(id)
+    if (!existing) this.options.outbox.send({ id, channel: trigger.channel, text: request.text, kind: 'notice', replyTo: trigger.id })
     return { id, status: this.options.outbox.status(id) ?? 'pending', reused: existing !== undefined }
   }
   /** The conversation a ticket started in: its origin Trigger's Channel, else its first Channel. */
