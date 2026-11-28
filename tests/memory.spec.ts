@@ -10,6 +10,9 @@ let server: Server | undefined
 const calls: { method: string; path: string; body?: Record<string, unknown> }[] = []
 let card: MemoryItem[] = []
 let found: MemoryItem[] = []
+/** What the Gateway renders for the two prompt sections: rules never cut, memory by hippo's budget. */
+let rulesText = ''
+let contextText = ''
 
 // The Gateway's rows carry both the new (slot / statement) and legacy (subject / text) names; the fake does too.
 const item = (id: string, type: string, subject: string, text: string): MemoryItem =>
@@ -26,6 +29,8 @@ async function gateway(): Promise<void> {
       const body = raw ? JSON.parse(raw) as Record<string, unknown> : undefined
       calls.push({ method: req.method || 'GET', path: url.pathname, ...(body ? { body } : {}) })
       const answer = url.pathname === '/v1/memory/card' ? { ok: true, items: card }
+        : url.pathname === '/v1/memory/rules' ? { ok: true, text: rulesText, count: rulesText ? 1 : 0 }
+          : url.pathname === '/v1/memory/context' ? { ok: true, text: contextText, tokens: 12, count: contextText ? 2 : 0 }
         : url.pathname === '/v1/memory/remember' ? { ok: true, created: true, item: item('m-new', String(body?.type), String(body?.subject), String(body?.text)) }
           : url.pathname === '/v1/memory/forget' ? { ok: true, marked: true }
             : { ok: true, items: found, mode: 'like' }
@@ -45,18 +50,22 @@ afterEach(async () => {
   delete process.env.EVERROOM_MEMORY_TOKEN
   if (server) await new Promise<void>((resolve) => server!.close(() => resolve()))
   server = undefined
-  card = []; found = []
+  card = []; found = []; rulesText = ''; contextText = ''
 })
 
-it('renders the stored card into a prompt, and nothing at all without a store', async () => {
-  card = [item('m-1', 'preference', '笔记位置', '笔记都写进 ~/notes'), item('m-2', 'person', '老板', '老板叫小林，习惯先看结论')]
+it('puts the rules first and the budgeted memory after, and nothing at all without a store', async () => {
+  rulesText = '## Rules from the user\n- 你叫「Baud」。'
+  contextText = '## Project Memory (2 entries, 12 tokens)\n\n- **[preference] 笔记位置：笔记都写进 ~/notes**'
   await gateway()
   const memory = new AgentMemory()
   await memory.refresh()
-  expect(memory.text()).toContain('## 长期记忆')
-  expect(memory.text()).toContain('- [preference] 笔记位置：笔记都写进 ~/notes')
-  expect(memory.text()).toContain('- [person] 老板：老板叫小林，习惯先看结论')
-  expect(calls.filter(call => call.path === '/v1/memory/card').length).toBeGreaterThanOrEqual(1)
+  const text = memory.text()
+  expect(text).toContain('## Rules from the user')
+  expect(text).toContain('## Project Memory (2 entries, 12 tokens)')
+  // 规则在这轮记忆的前面：它是这个人定下的，不跟记忆抢位置。
+  expect(text.indexOf('## Rules from the user')).toBeLessThan(text.indexOf('## Project Memory'))
+  expect(calls.some(call => call.path === '/v1/memory/rules')).toBe(true)
+  expect(calls.some(call => call.path === '/v1/memory/context')).toBe(true)
   memory.dispose()
 
   delete process.env.EVERROOM_MEMORY_URL

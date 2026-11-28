@@ -78,6 +78,10 @@ export class AgentMemory {
   private card: { id: string; line: string }[] = []
   /** 记忆卡的字符预算：网关按模型上下文分档给（card 响应的 chars），拿不到才退回 CARD_CHARS。 */
   private cardChars = CARD_CHARS
+  /** 这个人自己定下的规则（hippo 的 user rule），由网关渲染好；它不进卡片，也不被预算裁剪。 */
+  private rulesText = ''
+  /** 这一轮该带上的记忆：挑哪些、带多少由网关那边 hippo 自己算，这里只放渲染好的正文。 */
+  private contextText = ''
   /** 「自上次以来」：一天生成一次，首次要等模型，所以单独用长一点的超时。 */
   private since = { text: '', at: 0 }
   private sinceLoading = false
@@ -145,7 +149,23 @@ export class AgentMemory {
       this.card = items.slice(0, CARD_LIMIT).map(item => ({ id: item.id, line: this.format([item])[0]! }))
       this.warned = false
     }
+    // 规则和这一轮的记忆都要在下一轮之前到位；两个一起发，不叠超时。
+    await Promise.all([this.refreshRules(), this.refreshContext()])
     void this.refreshSince()
+  }
+
+  /** 规则只有人定的那几条：每轮必在，不截断。 */
+  private async refreshRules(): Promise<void> {
+    if (!this.enabled || this.disposed) return
+    const body = await this.request('/v1/memory/rules')
+    if (typeof body?.text === 'string') this.rulesText = body.text.trim()
+  }
+
+  /** 这一轮的记忆：网关用 hippo 的排名和预算挑好、渲染好，这里不再自己截断。 */
+  private async refreshContext(): Promise<void> {
+    if (!this.enabled || this.disposed) return
+    const body = await this.request('/v1/memory/context')
+    if (typeof body?.text === 'string') this.contextText = body.text.trim()
   }
 
   /**
@@ -169,9 +189,9 @@ export class AgentMemory {
   text(ticket?: Ticket): string {
     if (!this.enabled) return ''
     const parts: string[] = []
-    if (this.card.length) {
-      parts.push(`## 长期记忆\n之前记住的事，可能过时；与用户当次说的话冲突时，以当次为准。\n${bound(this.card.map(item => item.line), this.cardChars)}`)
-    }
+    // 规则（我是谁）在最前面：它是这个人定下的，不跟记忆抢位置，也不被裁。
+    if (this.rulesText) parts.push(this.rulesText)
+    if (this.contextText) parts.push(this.contextText)
     if (this.since.text) {
       const text = [...this.since.text].slice(0, SINCE_CHARS).join('')
       parts.push(`## 自上次以来\n${text}\n（这是背景，不是用户刚说的话。需要细节用 memory_search 或聊天记录工具。）`)
