@@ -13,7 +13,7 @@ import { evalsHealth } from '../src/app/views/overview.ts'
 import { mandateInstructions } from '../src/executor/dsh.ts'
 import { masterPrompt } from '../src/app/context.ts'
 import { reference, testMachine } from './fixtures/deployment.ts'
-import type { Machine } from '../src/deployment.ts'
+import { LOCAL_LARK_CLI, type Machine } from '../src/deployment.ts'
 import { SCHEMA_VERSION, Store } from '../src/app/store.ts'
 import { TextCache } from '../src/app/cache.ts'
 import { KV } from '../src/kv.ts'
@@ -988,6 +988,25 @@ it('writes worker shims and the agent environment from the configuration only, a
   await next.stop()
   expect(process.env.GIT_CONFIG_GLOBAL).toBeUndefined()
   expect(process.env.PATH?.split(':')).not.toContain(bin)
+})
+
+it('hands workers the lark-cli of this computer that the host names when no Feishu bot is configured, and finishes setup without it when that file is missing', async () => {
+  const bin = join(directory, 'worker-bin')
+  const local = join(directory, 'lark-local')
+  writeFileSync(local, '#!/bin/sh\n', { mode: 0o755 })
+  try {
+    vi.stubEnv(LOCAL_LARK_CLI, local)
+    const next = await restart({}, { feishu: null })
+    await next.ready
+    expect(next.configured()).toBe(true)
+    expect(next.feishuProblem).toBeUndefined()
+    expect(readFileSync(join(bin, 'lark-cli'), 'utf8')).toContain(`exec '${local}'`)
+    vi.stubEnv(LOCAL_LARK_CLI, join(directory, 'missing'))
+    const without = await restart({}, { feishu: null })
+    await without.ready
+    expect(without.configured()).toBe(true)
+    expect(readFileSync(join(bin, 'lark-cli'), 'utf8')).toContain('lark-cli is unavailable: this installation has no Feishu bot.')
+  } finally { vi.unstubAllEnvs() }
 })
 
 it('waits for setup when the shim directory holds a file dsh-superagent did not write, and leaves the file alone', async () => {

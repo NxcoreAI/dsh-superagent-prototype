@@ -54,6 +54,8 @@ export interface Deployment extends Machine {
   repository: string
   github: { cli: string; login: string; noreply: string }
   feishu?: FeishuBot
+  /** The lark-cli of this computer that workers run when no Feishu bot is configured; an empty string when the host names none or it is no executable file. */
+  localLarkCli: string
 }
 export interface FeishuBot { cli: string; appId: string; brand: 'feishu' | 'lark'; botId: string; name: string }
 
@@ -102,7 +104,7 @@ export async function resolveDeployment(machine: Machine, github: unknown, probe
   if (!access) throw new SetupError('repositoryUnreported', { repository: remote })
   const repository = access.name
   if (access.push !== true) throw new SetupError('repositoryReadOnly', { account: agent.login, repository })
-  return { ...machine, repository, github: { cli, login: agent.login, noreply: `${agent.id}+${agent.login}@users.noreply.github.com` } }
+  return { ...machine, repository, github: { cli, login: agent.login, noreply: `${agent.id}+${agent.login}@users.noreply.github.com` }, localLarkCli: '' }
 }
 
 const AuthStatus = z.object({ appId: z.string().regex(/^cli_[A-Za-z0-9]+$/), brand: z.enum(['feishu', 'lark']).default('feishu'), identities: z.object({ bot: z.object({ status: z.string() }) }) })
@@ -128,4 +130,21 @@ export async function resolveFeishuBot(machine: Machine, feishu: unknown, probe:
   const info = parsed(BotInfo, (await run('api', 'GET', '/open-apis/bot/v3/info', '--as', 'bot', '--format', 'ndjson')).split('\n')[0] ?? '')
   if (!info) return fail(new SetupError('feishuNoBot'))
   return { cli, appId: status.appId, brand: status.brand, botId: info.bot.open_id, name: info.bot.app_name }
+}
+
+/** The environment variable through which the process that runs dsh-superagent names the lark-cli of this computer for workers that have no Feishu bot. */
+export const LOCAL_LARK_CLI = 'DSH_SUPERAGENT_LOCAL_LARK_CLI'
+
+/**
+ * The lark-cli of this computer that workers run as `lark-cli` when no Feishu bot is configured: an absolute path to an
+ * executable file, or none. A host that runs dsh-superagent for one person sets the variable; workers then act under the
+ * login that CLI already has, which the bot-only CLI of the Feishu Source never lets them. A value that names no executable
+ * file is left out with the reason, so that a missing CLI does not keep the rest of setup from finishing.
+ */
+export function resolveLocalLarkCli(value = process.env[LOCAL_LARK_CLI] ?? ''): { cli: string; problem?: string } {
+  if (!value.trim()) return { cli: '' }
+  // Workers' PATH is not the host's, so the host names one file.
+  if (!isAbsolute(value)) return { cli: '', problem: `${value} must be an absolute path` }
+  try { return { cli: executable(value, '') } }
+  catch (error) { return { cli: '', problem: reason(error) } }
 }

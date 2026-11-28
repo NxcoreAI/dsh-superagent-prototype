@@ -38,6 +38,18 @@ describe('worker shims', () => {
     await expect(exec(join(bin, 'lark-cli'), ['im', '+chat-list'])).rejects.toMatchObject({ code: 1, stderr: 'lark-cli is unavailable: this installation has no Feishu bot.\n' })
     await expect(exec(join(bin, 'personal-gh'), [])).rejects.toMatchObject({ code: 1, stderr: 'personal-gh is blocked in this installation; use gh, which acts as agent-bot.\n' })
   })
+  it('run the lark-cli of this computer, under the login it already has, when no Feishu bot is configured', async () => {
+    const lark = program(join(dir, 'lark-local'), 'echo lark "$@"')
+    await writeEnvironment(testDeployment({ stateDir: dir, feishu: undefined, localLarkCli: lark }), [])
+    const { stdout } = await exec('lark-cli', ['docs', '+fetch', '--doc', 'https://example.com/docx/1', '--doc-format', 'markdown'], { env: { PATH: [workerBin(dir), '/usr/bin', '/bin'].join(':') }, timeout: 10_000 })
+    expect(stdout).toBe('lark docs +fetch --doc https://example.com/docx/1 --doc-format markdown\n')
+  })
+  it('run the Feishu bot\'s CLI in its place when both are configured', async () => {
+    const bot = program(join(dir, 'lark-bot'), 'echo bot "$@"'), local = program(join(dir, 'lark-local'), 'echo local "$@"')
+    await writeEnvironment(testDeployment({ stateDir: dir, feishu: { ...testDeployment().feishu!, cli: bot }, localLarkCli: local }), [])
+    const { stdout } = await exec('lark-cli', ['im', '+chat-list'], { env: { PATH: [workerBin(dir), '/usr/bin', '/bin'].join(':') }, timeout: 10_000 })
+    expect(stdout).toBe('bot im +chat-list\n')
+  })
   it('keep `gh` and `lark-cli` working, and shim no `git`, when the blocked commands name the commands workers need', async () => {
     const gh = program(join(dir, 'gh-agent'), 'echo gh "$@"'), lark = program(join(dir, 'lark-bot'), 'echo lark "$@"')
     const base = testDeployment()

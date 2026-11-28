@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { promisify } from 'node:util'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { Config, executable, machineOf, resolveDeployment, resolveFeishuBot, type Machine, type Probe } from '../src/deployment.ts'
+import { Config, LOCAL_LARK_CLI, executable, machineOf, resolveDeployment, resolveFeishuBot, resolveLocalLarkCli, type Machine, type Probe } from '../src/deployment.ts'
 import { gitEnv } from './fixtures/git.ts'
 
 const exec = promisify(execFile)
@@ -34,7 +34,7 @@ beforeEach(async () => {
   await exec('git', ['init', '-q', join(dir, 'widgets')], { env: gitEnv() })
   await exec('git', ['-C', join(dir, 'widgets'), 'remote', 'add', 'origin', 'git@github.com:acme/widgets.git'], { env: gitEnv() })
 })
-afterEach(() => { rmSync(dir, { recursive: true, force: true }) })
+afterEach(() => { rmSync(dir, { recursive: true, force: true }); vi.unstubAllEnvs() })
 
 // Setup spawns CLI subprocesses that can take several seconds when tests run in parallel.
 vi.setConfig({ testTimeout: 30_000 })
@@ -53,6 +53,29 @@ describe('configuration schema', () => {
   it('names keys the configuration does not define, and where the values of older keys live now', () => {
     const raw = minimal({ repository: 'acme/widgets', repositoryPath: '/srv/widgets', blockedCommands: [], author: { name: 'Alice' }, extra: 1 })
     expect(() => machineOf(Config(raw))).toThrow('keys it does not use: repository (now on the GitHub Source), repositoryPath (now in the prepare command of the Execution settings), blockedCommands (now in the Execution settings), author (now prompt text), extra;')
+  })
+})
+
+describe('a local lark-cli', () => {
+  it('is the executable file the host names for workers that have no Feishu bot, read through the environment', () => {
+    const cli = program(join(dir, 'bin', 'lark-local'), 'echo lark "$@"')
+    expect(resolveLocalLarkCli('')).toEqual({ cli: '' })
+    expect(resolveLocalLarkCli(cli)).toEqual({ cli })
+    vi.stubEnv(LOCAL_LARK_CLI, cli)
+    expect(resolveLocalLarkCli()).toEqual({ cli })
+    // A symlink to it names that file as well; workers' PATH is never consulted.
+    symlinkSync(cli, join(dir, 'linked-lark'))
+    expect(resolveLocalLarkCli(join(dir, 'linked-lark'))).toEqual({ cli: join(dir, 'linked-lark') })
+  })
+  it('is left out with the reason when the value names no executable file, so that setup goes on', () => {
+    program(join(dir, 'bin', 'lark-not-executable')); chmodSync(join(dir, 'bin', 'lark-not-executable'), 0o644)
+    const leftOut = (value: string, problem: string) => expect(resolveLocalLarkCli(value)).toEqual({ cli: '', problem })
+    // Workers' PATH is not the host's, so a command name cannot be resolved for them.
+    leftOut('lark-cli', 'lark-cli must be an absolute path')
+    leftOut('bin/lark-cli', 'bin/lark-cli must be an absolute path')
+    leftOut(join(dir, 'missing'), `${join(dir, 'missing')} is not an executable file`)
+    leftOut(join(dir, 'bin', 'lark-not-executable'), `${join(dir, 'bin', 'lark-not-executable')} is not an executable file`)
+    leftOut(join(dir, 'bin'), `${join(dir, 'bin')} is not an executable file`)
   })
 })
 

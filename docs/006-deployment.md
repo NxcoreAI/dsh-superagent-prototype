@@ -68,6 +68,16 @@ Both presets run with `danger-full-access` as the operator's OS user and read me
 
    Both configurations share the keychain entry for the app secret. To remove only the bot configuration, delete its directory; do not run `lark-cli config remove`, which would affect the shared secret.
 
+### A local lark-cli (optional)
+
+An installation that runs for one person, such as a personal assistant, usually has no Feishu bot: its agent reads what that person can read, with that person's own login. The process that starts dsh-superagent names the `lark-cli` of the computer, and workers then run it as `lark-cli`:
+
+```sh
+DSH_SUPERAGENT_LOCAL_LARK_CLI=/absolute/path/to/lark-cli dsh --profile superagent
+```
+
+The value is an absolute path to an executable file: a wrapper is safest, as a `lark-cli` installed with a Node version manager finds `node` through `PATH`, which workers and GUI launch pads do not share with a terminal. The CLI keeps the identities it already has, so workers act under its user login wherever it has one; the Feishu bot above remains the way to bind workers to a bot alone. The variable is read at setup, so changing it takes a restart. A Feishu bot, when configured, takes the place of the local CLI. A value that is no executable file is left out, the log says why, and workers get the shim that refuses `lark-cli` as when nothing is named.
+
 ## Install
 
 Run this block once, on a machine that has no `superagent` profile yet:
@@ -221,7 +231,7 @@ Setup verifies the GitHub repository and the agent's push access, writes the wor
 
 The process environment that setup writes:
 
-- **Command shims** in `<stateDir>/worker-bin`, first on `PATH`: `gh` runs the agent's CLI; `lark-cli` runs the bot's CLI; blocked commands fail. A shim removes its own directory from `PATH` before it runs its target.
+- **Command shims** in `<stateDir>/worker-bin`, first on `PATH`: `gh` runs the agent's CLI; `lark-cli` runs the bot's CLI, or the lark-cli of the computer that `DSH_SUPERAGENT_LOCAL_LARK_CLI` names when no bot is configured; blocked commands fail. A shim removes its own directory from `PATH` before it runs its target.
 - **git configuration** in `<stateDir>/worker-gitconfig`: replaces the operator's global and system git configuration. It selects the agent CLI as the github.com credential helper, rewrites GitHub SSH addresses to HTTPS and defines Git LFS filters. Personal git settings such as an HTTP proxy do not apply. No commit identity is set here, git never prompts for credentials, and `GH_TOKEN` and `GITHUB_TOKEN` are removed.
 
 A file in `worker-bin` or `worker-gitconfig` that dsh-superagent did not write stops setup. A Ticket directory inside a git repository whose own configuration adds credentials fails the Ticket.
@@ -261,6 +271,7 @@ Setup problems appear on the overview with a link to the fix, in the panel's lan
 | A Ticket fails with `The git configuration of the repository in … sets …` | Remove the named credential or `http.*.extraheader` settings from the clone's `.git/config` |
 | `… was not written by dsh-superagent` | Move the named file out of `<stateDir>/worker-bin` or `<stateDir>/worker-gitconfig`, or choose another `stateDir` |
 | `The bot lark-cli allows user identities` | Point the Feishu Source at a bot-only configuration, as in Feishu bot above |
+| A worker's `lark-cli` answers `this installation has no Feishu bot.` | No Feishu bot is configured and the host names no local lark-cli: configure a bot as in Feishu bot above, or start the host with `DSH_SUPERAGENT_LOCAL_LARK_CLI` as in A local lark-cli above. The log names a value that is no executable file |
 | `The bot lark-cli does not work.` or `The bot identity of app … is …` | Check the configuration's app id and secret |
 | `The Feishu bot is not a member of the chat.` | Add the bot to the chat in the chat's settings; the next attempt succeeds |
 | `status` exits 2 | A part reports an error, which a restart does not fix: `errors` names each part, as listed under Management API, with its detail; each part clears its own entry once it works again |
