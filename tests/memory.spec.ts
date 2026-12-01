@@ -81,7 +81,7 @@ it('gives the main Session search, remember and forget, and writes what it is to
   await gateway()
   const memory = new AgentMemory()
   expect(memory.tools().map(tool => tool.name)).toEqual([
-    'memory_search', 'memory_timeline', 'memory_remember', 'memory_note', 'memory_forget', 'memory_confirm',
+    'memory_search', 'memory_timeline', 'memory_remember', 'memory_forget', 'memory_confirm',
     'memory_lookup', 'memory_dormant', 'memory_promote',
   ])
   const signal = new AbortController().signal

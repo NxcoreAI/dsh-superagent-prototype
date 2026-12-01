@@ -265,11 +265,6 @@ export class AgentMemory {
   }
 
   /** A note goes to the feed only; it becomes memory only when the user confirms it. */
-  async note(fields: { text: string; object?: string; object_id?: string; slot?: string }): Promise<{ id?: string }> {
-    const body = await this.request('/v1/memory/note', { method: 'POST', body: JSON.stringify({ ...fields, source: 'session' }) })
-    return { id: (body?.note as { id?: string } | undefined)?.id }
-  }
-
   async forget(id: string, mode: 'wrong' | 'delete' = 'wrong'): Promise<boolean> {
     const body = await this.request('/v1/memory/forget', { method: 'POST', body: JSON.stringify({ id, mode }) })
     if (!body?.ok) return false
@@ -400,18 +395,6 @@ export class AgentMemory {
         if (saved.conflict) return { saved: true, id: saved.id, conflict: true, note: '另一种说法已记下，等用户确认' }
         return { saved: true, id: saved.id, merged: saved.merged === true, replaced: saved.replaced === true }
       },
-    }), defineTool({
-      name: 'memory_note',
-      description: '只在「值得留下、但还不敢当结论」时用。默认直接写记忆，别把 note 当草稿箱——每条 note 都要用户点一下，'
-        + '攒多了这个功能就很烦。一个工单最多一条。',
-      schema: z.object({
-        text: z.string().min(1).max(300).describe('观察本身，一句话。'),
-        object: z.enum(['me', 'person', 'project', 'matter', 'term']).optional(),
-        object_id: z.string().optional(),
-        slot: z.string().max(60).optional()
-          .describe('这条观察说的是哪一面（偏好 / 进度 / 沟通习惯…）。给了槽位，用户才能在信息流里一键确认成记忆。'),
-      }).strict(),
-      execute: async (args) => ({ noted: Boolean((await this.note(args)).id) }),
     }), defineTool({
       name: 'memory_forget',
       description: 'Drop a memory that is wrong or no longer true. Marking it wrong keeps the row out of every later recall; deleting removes it.',
