@@ -89,9 +89,14 @@
               - id: compaction-basic
                 name: '@deepseek-ai/dsh-compaction-basic'
                 config:
-                  # 默认余量 64k：128k 窗口 + 32k 输出时阈值只有 ~29.7k，
-                  # 比系统提示词+工具+近期历史还低，会反复压缩而且压不下去。
-                  headroomTokens: 16384
+                  # 触发点、压完保留多少、摘要输出上限由 Gateway 按模型真实窗口算好，
+                  # 经 EVERROOM_COMPACT_* 传进来（gateway/relay-limits.mjs 的 compactionPolicy）。
+                  # 这些数不能写进 providers 的 contextWindow：那里少报，pi-ai 会把模型
+                  # 正常答完的回复判成 CONTEXT_WINDOW_EXCEEDED。
+                  thresholdRatio: !!js Number(process.env.EVERROOM_COMPACT_THRESHOLD_RATIO || 0.8)
+                  retainTokens: !!js Number(process.env.EVERROOM_COMPACT_RETAIN_TOKENS || 16384)
+                  maxTokens: !!js Number(process.env.EVERROOM_COMPACT_MAX_TOKENS || 16384)
+                  headroomTokens: !!js Number(process.env.EVERROOM_COMPACT_HEADROOM_TOKENS || 65536)
               - id: command-compact
                 name: '@deepseek-ai/dsh-command-compact'
               - id: tool-result-pruner
@@ -192,9 +197,14 @@
               - id: compaction-basic
                 name: '@deepseek-ai/dsh-compaction-basic'
                 config:
-                  # 默认余量 64k：128k 窗口 + 32k 输出时阈值只有 ~29.7k，
-                  # 比系统提示词+工具+近期历史还低，会反复压缩而且压不下去。
-                  headroomTokens: 16384
+                  # 触发点、压完保留多少、摘要输出上限由 Gateway 按模型真实窗口算好，
+                  # 经 EVERROOM_COMPACT_* 传进来（gateway/relay-limits.mjs 的 compactionPolicy）。
+                  # 这些数不能写进 providers 的 contextWindow：那里少报，pi-ai 会把模型
+                  # 正常答完的回复判成 CONTEXT_WINDOW_EXCEEDED。
+                  thresholdRatio: !!js Number(process.env.EVERROOM_COMPACT_THRESHOLD_RATIO || 0.8)
+                  retainTokens: !!js Number(process.env.EVERROOM_COMPACT_RETAIN_TOKENS || 16384)
+                  maxTokens: !!js Number(process.env.EVERROOM_COMPACT_MAX_TOKENS || 16384)
+                  headroomTokens: !!js Number(process.env.EVERROOM_COMPACT_HEADROOM_TOKENS || 65536)
               - id: command-compact
                 name: '@deepseek-ai/dsh-command-compact'
               - id: tool-result-pruner
