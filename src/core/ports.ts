@@ -77,7 +77,9 @@ export interface Executor {
  * A message for a Channel; `ticketId` names the Ticket it is for, and `replyTo` the message that occasioned it, when there
  * is one. A Channel that shows messages one by one uses `replyTo` to put each where it belongs.
  */
-export interface OutboundMessage { id: string; channel: ChannelRef; text: string; kind: 'acknowledgement' | 'reply' | 'progress' | 'notice'; ticketId?: string; replyTo?: string }
+/** `author` marks a message of the mailbox between the main Session and an entity room (`rooms.ts`), so a wall shows who said it. */
+export interface OutboundMessage { id: string; channel: ChannelRef; text: string; kind: 'acknowledgement' | 'reply' | 'progress' | 'notice'; ticketId?: string; replyTo?: string;
+  author?: 'master' | 'room' }
 /** A queued message waits (`pending`), went out (`sent`), or was dropped because its conversation can never receive it (`dropped`). */
 export type ReplyStatus = 'pending' | 'sent' | 'dropped'
 /** The messages queued for Channels; the Engine queues them inside its commands, and a sender delivers them later. */

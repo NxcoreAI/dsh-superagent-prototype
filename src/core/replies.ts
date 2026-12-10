@@ -97,8 +97,10 @@ export class Replies extends EnginePart {
     const asker = attention?.triggerId ? this.repo.triggers.get(attention.triggerId) : undefined
     const channel = request.purpose === 'answer' ? trigger!.channel : asker?.channel ?? (ticket ? this.sourceChannel(ticket) : undefined)
     if (!channel) throw new UserError('noChannel')
+    // A reply on an entity room's wall is the room's own agent speaking; the main Session may not write there (it uses room_send).
+    const room = channel.source === 'everroom' && String(channel.thread ?? '').startsWith('entity:')
     this.options.outbox.send({ id, channel, text: request.text, kind: 'reply', ...ticket ? { ticketId: ticket.id } : {},
-      ...trigger ? { replyTo: trigger.id } : {} })
+      ...trigger ? { replyTo: trigger.id } : {}, ...room ? { author: 'room' as const } : {} })
     if (request.purpose === 'answer' && ticket && trigger && ticket.answers?.includes(trigger.id)) {
       ticket.answers = ticket.answers.filter(item => item !== trigger.id)
       this.repo.tickets.save(ticket)

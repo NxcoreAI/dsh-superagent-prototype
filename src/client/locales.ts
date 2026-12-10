@@ -475,6 +475,7 @@ const TEXT = {
   'promptReadBy.skill': ['Session 需要时按名字加载。', 'Sessions load it by name when they need it.'],
   'promptReadBy.orchestrator': ['只有主 Session 会读到。', 'Only the main Session reads it.'],
   'promptReadBy.worker': ['只有执行器 Session 会读到。', 'Only Executor Sessions read it.'],
+  'promptReadBy.room': ['主 Session 和对象房间会读到。', 'The main Session and entity rooms read it.'],
   promptBuiltInGroup: ['内置段落', 'Built-in parts'],
   promptTemplateHint: ['这是模板：保留占位符 {placeholders}，由系统填入内容。', 'A template: keep the placeholders {placeholders}, which the system fills in.'],
   promptDefaultUpdated: ['默认内容已更新', 'Default updated'],

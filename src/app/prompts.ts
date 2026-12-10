@@ -43,7 +43,8 @@ export const defaultPrompts = (): PromptConfig => ({ ...teamDefaults, skills: {}
 
 const ENVIRONMENT_HEADING = 'Execution environment (from this installation\'s settings; it takes precedence over any repository or account named elsewhere in these instructions; an empty value means that part is not configured here). The prepare command of a ticket directory reads the same variables:'
 const POLICY_HEAD = '## Policy\nPolicy version {version}; accept mode {mode}. The accept mode and the rules decide proactive candidates only: an explicit request is routed as dispatch says, in any mode and whatever the rules.'
-type Role = 'orchestrator' | 'worker'
+/** A room (`rooms.ts`) is an object's own worker, not a dispatcher: it reads the worker's rules plus its own preamble, which `Sessions` adds. */
+type Role = 'orchestrator' | 'worker' | 'room'
 /** A built-in part a team may override: the roles that read it, its text, and the placeholders a template's override keeps. */
 interface BuiltInPart { roles: readonly Role[]; text: string; placeholders?: readonly string[] }
 const BOTH: readonly Role[] = ['orchestrator', 'worker'], MAIN: readonly Role[] = ['orchestrator'], WORKER: readonly Role[] = ['worker']
@@ -101,17 +102,20 @@ export function policySection(settings: Settings, config: PromptConfig = default
  */
 export function promptParts(config: PromptConfig, role: Role, environment?: string, policy?: { key: string; text: string }) {
   // A built-in part names the key its text is overridden by, which for the handoff names the role.
+  // A room does its own work and answers; routing, replies and the ticket handoff belong to the main Session or a worker, not to it.
+  const base = role === 'worker' || role === 'room' ? 'worker' : 'orchestrator'
+  const room = role === 'room'
   const fixed = (name: string, part = name) => ({ name, kind: 'fixed' as const, key: part, text: builtIn(config, part as PartKey) })
   const team = (name: TeamSection) => ({ name, kind: 'team' as const, heading: `## ${TEAM_HEADINGS[name]}`,
     text: config[name] ? `## ${TEAM_HEADINGS[name]}\n${config[name]}` : '' })
   return [
-    fixed('runtime/shared'), fixed(`runtime/${role}`),
+    fixed('runtime/shared'), fixed(`runtime/${base}`),
     ...TEAM_SECTIONS.map(team),
-    ...['subscriptions', 'replies', role === 'orchestrator' ? 'dispatch' : 'work'].map(name => fixed(`runtime/${name}`)),
-    ...role === 'orchestrator' ? [fixed('runtime/admission')] : [],
-    fixed('runtime/handoff', `runtime/handoff/${role}`),
+    ...room ? [] : ['subscriptions', 'replies', base === 'orchestrator' ? 'dispatch' : 'work'].map(name => fixed(`runtime/${name}`)),
+    ...base === 'orchestrator' ? [fixed('runtime/admission')] : [],
+    ...room ? [] : [fixed('runtime/handoff', `runtime/handoff/${base}`)],
     ...environment ? [{ name: 'runtime/environment', kind: 'generated' as const, key: 'runtime/environment', text: environment }] : [],
-    ...role === 'orchestrator' && policy ? [{ name: 'runtime/policy', kind: 'generated' as const, ...policy }] : [],
+    ...base === 'orchestrator' && policy ? [{ name: 'runtime/policy', kind: 'generated' as const, ...policy }] : [],
   ].filter(part => part.text)
 }
 export function composePrompt(config: PromptConfig, role: Role, environment?: string, policy?: { key: string; text: string }): string {
@@ -140,7 +144,7 @@ export class Prompts {
   }
   /** A role's prompt; the main Session's Policy section follows the settings as they are now, at each model request. */
   compose(config: PromptConfig, role: Role, variables = this.environment()): string {
-    return composePrompt(config, role, environmentSection(config, variables), role === 'orchestrator' ? policySection(this.store.settings(), config) : undefined)
+    return composePrompt(config, role, environmentSection(config, variables), role !== 'worker' ? policySection(this.store.settings(), config) : undefined)
   }
   /** Returns skills to register in every Session: built-in Source skills (`feishu` only when a Feishu bot is configured) followed by team skills. */
   skills(config: PromptConfig): [string, string][] {

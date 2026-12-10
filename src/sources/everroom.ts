@@ -10,13 +10,16 @@ import type { OutboundMessage, Trigger } from '../core/index.ts'
 import { sourceContext, type SourceContext } from './host.ts'
 import type { ChannelLink, SourceKind } from './kind.ts'
 import { registerActivity, type ActivityEntry, type ActivityLog } from './everroom-activity.ts'
+import { parseEntity, roomOfThread, roomThread, type Author, type Rooms, type RoomSince } from '../app/rooms.ts'
 
 export const SOURCE = 'everroom'
 export const EverroomConfigSchema = z.object({}).strict()
 export type EverroomConfig = z.infer<typeof EverroomConfigSchema>
 
 /** One reply the Engine sent for an Everroom thread. */
-interface Delivered { seq: number; id: string; thread: string; text: string; kind: OutboundMessage['kind']; ticket_id?: string; reply_to?: string; at: string }
+interface Delivered { seq: number; id: string; thread: string; text: string; kind: OutboundMessage['kind']; ticket_id?: string; reply_to?: string; at: string;
+  /** 总管和对象房间互发时：这句话是谁说的；用户和工单的回复没有这个字段。 */
+  author?: Author }
 let seq = 0
 const delivered: Delivered[] = []
 const KEEP = 500
@@ -38,6 +41,7 @@ export const everroomKind: SourceKind<EverroomConfig> = {
     send: async (_host, message) => {
       delivered.push({ seq: ++seq, id: message.id, thread: message.channel.thread, text: message.text, kind: message.kind,
         ...message.ticketId ? { ticket_id: message.ticketId } : {}, ...message.replyTo ? { reply_to: message.replyTo } : {},
+        ...message.author ? { author: message.author } : {},
         at: new Date().toISOString() })
       if (delivered.length > KEEP) delivered.splice(0, delivered.length - KEEP)
       return 'sent'
@@ -110,6 +114,8 @@ export function apply(ctx: Context, config: { token: string }): void {
       handler: (req, res) => { void handleSchedule(child, schedule, config.token, req, res) },
     }), 'everroom: schedule route')
   })
+  // 对象房间（app/rooms.ts）：网关把「自上次以来」的变化交过来存进宿主，房间的提示词和资源都读这一份。
+  const rooms = (): Rooms | undefined => (ctx.orchestrator as unknown as { rooms?: Rooms }).rooms
   // 过程流：总管和任务 Agent 在想什么、调了什么工具。聊天窗口轮询它，别只对着一个转圈。
   let source: SourceContext | undefined
   const activity = registerActivity(ctx, id => source?.tickets.get(id))
@@ -119,7 +125,7 @@ export function apply(ctx: Context, config: { token: string }): void {
     ready.report('everroom', { state: 'ready', detail: '' })
     return ctx.webServer.register({
       kind: 'prefix', path: '/everroom',
-      handler: (req, res) => { void handle(ready, config.token, activity, req, res) },
+      handler: (req, res) => { void handle(ready, config.token, activity, req, res, rooms()) },
     })
   }, 'everroom: bridge route')
   // 工单心跳：任务 Agent 跑得久的时候，总管按规矩是不出声的。隔几分钟叫它看一眼这张工单，
@@ -338,10 +344,36 @@ async function handleSchedule(
   const id = String(input.id ?? '').trim()
   if (action) {
     if (!id) return json(res, 400, { error: 'id_required' })
-    if (!['pause', 'resume', 'run'].includes(action)) return json(res, 400, { error: 'unknown_action' })
+    if (!['pause', 'resume', 'run', 'remove'].includes(action)) return json(res, 400, { error: 'unknown_action' })
     const masterId = (ctx.orchestrator as unknown as { masterId?: string }).masterId
     if (!masterId) return json(res, 503, { error: 'master_unavailable' })
     try {
+      if (action === 'remove') {
+        // 删掉一条登记：几条夜间任务并成一条时用它清旧的，留着旧的会双跑。
+        // 走 domain 自己的任务表删行；在用的版本没有 delete 就退化为暂停——
+        // 至少不再跑，界面里多一行旧任务，行为不错。
+        if (typeof schedule.getDomain === 'function') {
+          const domain = await schedule.getDomain()
+          const tasks = domain.table('tasks') as {
+            get(id: string): unknown
+            put(id: string, row: unknown): Promise<void>
+            delete?(id: string): Promise<void> | void
+          }
+          const task = tasks.get(id) as { status?: string } | undefined
+          if (!task) return json(res, 404, { error: 'schedule_not_found' })
+          if (typeof tasks.delete === 'function') {
+            await tasks.delete(id)
+            schedule.emitChanged?.()
+            schedule.runtime?.requestDrive?.()
+            return json(res, 200, { ok: true, id, action, removed: true })
+          }
+          await tasks.put(id, { ...task, status: 'inactive' })
+          schedule.emitChanged?.()
+          schedule.runtime?.requestDrive?.()
+          return json(res, 200, { ok: true, id, action, removed: false, paused: true })
+        }
+        return json(res, 501, { error: 'remove_unavailable' })
+      }
       if (action === 'run') {
         if (typeof schedule.run === 'function') {
           const result = await schedule.run({ id })
@@ -454,7 +486,7 @@ async function createScheduledTask(
 }
 
 /** The user's message becomes one Trigger on the thread; replies already sent wait for the Gateway's next poll. */
-async function handle(source: SourceContext, token: string, activity: ActivityLog, req: IncomingMessage, res: ServerResponse): Promise<void> {
+async function handle(source: SourceContext, token: string, activity: ActivityLog, req: IncomingMessage, res: ServerResponse, rooms?: Rooms): Promise<void> {
   if (!token || req.headers['x-everroom-bridge'] !== token) return json(res, 403, { error: 'unauthorized' })
   const url = new URL(req.url ?? '/', 'http://127.0.0.1')
   // 过程流：`after` 是上次拿到的序号，`thread` 限定某个对话（空 = 所有）。
@@ -469,6 +501,21 @@ async function handle(source: SourceContext, token: string, activity: ActivityLo
     const messages = delivered.filter(message => message.seq > after)
     // boot 让网关知道宿主重启了；head 是这一进程发到过的最新序号，旧网关也能靠它发现“游标跑到前面去了”。
     return json(res, 200, { messages, cursor: messages.at(-1)?.seq ?? after, boot: OUTBOX_BOOT, head: seq })
+  }
+  // 「自上次以来」：网关按用户上次打开的时间算好这个对象的变化，交过来存一份；房间的提示词只放一行指针，全文走资源
+  // room/<entity>/since。网关下一次问同样的问题（比如重开房间）时也能从这里拿回同一份。
+  if (req.method === 'POST' && url.pathname === '/everroom/rooms/since') {
+    let input: Record<string, unknown>
+    try { input = await body(req) } catch (error) { return json(res, 400, { error: String(error instanceof Error ? error.message : error) }) }
+    const thread = String(input.thread ?? '')
+    const room = roomOfThread(thread) ?? parseEntity(String(input.entity ?? ''))
+    if (!room) return json(res, 400, { error: 'not a room thread' })
+    // 网关顺手带来对象的名字：房间从此知道自己是为谁开的（提示词前言、Session 标题）。
+    if (typeof input.name === 'string' && input.name.trim()) void rooms?.open(room, input.name.trim())
+    const diff: RoomSince = { since: String(input.since ?? ''), ...(input.at ? { at: String(input.at) } : {}),
+      ...(Array.isArray(input.items) ? { items: input.items } : {}) }
+    rooms?.since(room, diff)
+    return json(res, 200, { thread: roomThread(room), since: diff.since, items: diff.items?.length ?? 0, ...(rooms ? { pointer: rooms.pointer(room) } : {}) })
   }
   if (req.method !== 'POST' || url.pathname !== '/everroom/messages') return json(res, 404, { error: 'not_found' })
   let input: Record<string, unknown>
@@ -488,9 +535,13 @@ async function handle(source: SourceContext, token: string, activity: ActivityLo
     at,
     text,
     channel: { source: SOURCE, thread, address: { thread } },
-    meta: { thread },
+    // 对象房间的一条线：thread 是 entity:<kind>:<id>；entity 是状态页的对象 id（person:1），网关一起送来。
+    meta: { thread, ...typeof input.entity === 'string' && parseEntity(input.entity) ? { entity: input.entity } : {},
+      ...typeof input.entity_name === 'string' && input.entity_name.trim() ? { entity_name: input.entity_name.trim() } : {} },
   }
+  const room = roomOfThread(thread)
+  if (room && typeof input.entity_name === 'string' && input.entity_name.trim()) void rooms?.open(room, input.entity_name.trim())
   const result = await source.receive(trigger)
-  source.threads.describe(`${SOURCE}:${thread}`, { label: '总管' })
+  source.threads.describe(`${SOURCE}:${thread}`, { label: room ? `${rooms?.nameOf(room) ?? room.id} 房间` : '总管' })
   return json(res, 200, { trigger: trigger.id, result })
 }

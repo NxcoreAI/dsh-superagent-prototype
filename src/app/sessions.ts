@@ -20,7 +20,10 @@ import { SKILL_PREFIX, type PromptVersion, type Prompts } from './prompts.ts'
 import type { Store } from './store.ts'
 import { KV } from '../kv.ts'
 import type { RegisterTool, Tool } from './tools/tool.ts'
+import { roomOfSession, roomThread, type Rooms } from './rooms.ts'
 
+/** The roles a managed Session has: the main Session, a ticket's worker, or an entity's room (`rooms.ts`). */
+export type SessionRole = 'orchestrator' | 'worker' | 'room'
 /** Host dependencies used by `Sessions`. */
 export interface SessionsHost {
   /** DSH Cordis context: sessions, agents, persistence, and their events. */
@@ -37,6 +40,8 @@ export interface SessionsHost {
   environment(ticket: Ticket): Variable[]
   /** Tools to register on the main Session (`ticket === undefined`) or on `ticket`'s worker Session. */
   tools(agent: Agent, ticket?: Ticket): Tool[]
+  /** Entity rooms: a room Session's last sentence goes back to the main Session when a turn the main Session started ends. */
+  readonly rooms?: Rooms
   /** Long-term memory the deployment keeps outside DSH, rendered into every prompt; absent when it has none. */
   readonly memory?: AgentMemory
 }
@@ -127,18 +132,21 @@ export class Sessions {
     ctx.inject(['agentPresets'], child => {
       child.on('agent-preset/selected', (sessionId, preset) => {
         const ticketId = ticketOfSession(sessionId), agent = ctx.agents.get(sessionId as SessionId)
-        const ours = sessionId === this.host.masterId ? ROUTER_PRESET : ticketId && this.host.store.tickets.get(ticketId) ? WORKER_PRESET : undefined
+        const ours = sessionId === this.host.masterId || roomOfSession(sessionId) ? ROUTER_PRESET
+          : ticketId && this.host.store.tickets.get(ticketId) ? WORKER_PRESET : undefined
         if (!ours || preset === ours || !agent) return
         const presets = child.get('agentPresets') as { select(agent: Agent, preset: string): Promise<string> }
         presets.select(agent, ours).catch(() => {})
       })
     })
     ctx.on('agent/status', ({ agent, status }) => {
-      if (status === 'idle' && !this.host.closing()) { this.retryHealth.clear(agent.id); this.updateModelHealth() }
+      if (status === 'idle' && !this.host.closing()) {
+        this.retryHealth.clear(agent.id); this.updateModelHealth()
+      } else if (status === 'idle') this.host.rooms?.forget(agent.id)
     })
   }
   /** Resolves or creates session `id` in workspace `cwd`, initializes its role model, decorates it with prompts/skills/tools, sets `danger-full-access` permissions, and renames it to `title`. */
-  async ensure(id: string, cwd: string, title: string, role: 'orchestrator' | 'worker'): Promise<Agent> {
+  async ensure(id: string, cwd: string, title: string, role: SessionRole): Promise<Agent> {
     const ctx = this.ctx
     let result = await ctx.sessionController.resolveAgent(id as SessionId)
     if ('error' in result && result.error.code === 'session/not-found') {
@@ -150,7 +158,7 @@ export class Sessions {
     }
     if ('error' in result) throw result.error
     const settings = this.host.store.settings()
-    const roleModel = role === 'orchestrator' ? settings.eval.model : settings.executor.model
+    const roleModel = role === 'worker' ? settings.executor.model : settings.eval.model
     await initializeRoleModel(ctx, result.agent, roleModel)
     await reconcileRoleModel(ctx, result.agent, roleModel)
     await this.decorate(result.agent)
@@ -238,8 +246,9 @@ export class Sessions {
     if (this.bindings.has(agent)) return
     const host = this.host
     const master = agent.id === host.masterId
-    const ticket = master ? undefined : this.ticketOf(agent)
-    if (!master && !ticket) { this.limitSubagent(agent); return }
+    const room = master ? undefined : roomOfSession(agent.id)
+    const ticket = master || room ? undefined : this.ticketOf(agent)
+    if (!master && !ticket && !room) { this.limitSubagent(agent); return }
     const binding: SessionBinding = { disposers: [] }
     this.bindings.set(agent, binding)
     this.retryHealth.restore(agent.id, agent.session.snapshotEvents())
@@ -249,11 +258,18 @@ export class Sessions {
     binding.disposers.push(agent.ctx.systemPrompt.section({ name: 'dsh-superagent-policy', order: 9999, interpolate: false, text: context => {
       const version = this.promptFor(agent, context.signal !== undefined)
       const current = ticket && host.store.tickets.get(ticket.id)
-      const composed = host.prompts.compose(version.config, master ? 'orchestrator' : 'worker', current ? host.environment(current) : undefined)
-      // The master's section is `complete`, so memory goes inside the composed text rather than beside it.
-      const memory = host.memory?.text(master ? undefined : current) ?? ''
-      return `[dsh-superagent prompt revision ${version.revision}]\n${composed}\n${current ? mandateInstructions(current.mandate) : ''}${memory}`
-    }, ...(master ? { complete: true } : {}) }))
+      // A room is an object's own worker: it reads the worker's rules plus this preamble — who it is, its two exits (say it to
+      // the user, or mail the main Session), and the pointer to what changed on its entity since the user last looked.
+      const roomText = room ? `\n\n## 你的房间\n你住在一间对象房间里${host.rooms?.nameOf(room) ? `，这是「${host.rooms.nameOf(room)}」（${room.id}）的房间` : `，负责 ${room.id}`}：用户打开它就是为了看这件事本身。`
+        +   '用户的每条消息都直接到你这里。你自己查、自己判断、自己回答：不派活、不开工单、不动别的会话。\n\n'
+        +   '回他只有一个动作：room_reply(text)。你这样说的话才会出现在这条对话里；不寄，就只是你自己在想。每条消息都要有一个回复，哪怕只是「我还不知道」；写要对他说的内容本身，不要复述你做了什么。\n\n'
+        +   '要单独告诉总管的事用 master_send：那是给总管的私信，不会出现在这个房间；需要派人做的事，就在这句里说清楚。\n\n'
+        + `${host.rooms?.pointer(room) ?? '## 自上次以来\n用户刚看过这个对象，之后没有新变化。'}\n` : ''
+      const composed = host.prompts.compose(version.config, master ? 'orchestrator' : room ? 'room' : 'worker', current ? host.environment(current) : undefined)
+      // The master's and a room's section is `complete`, so memory goes inside the composed text rather than beside it.
+      const memory = host.memory?.text(master || room ? undefined : current) ?? ''
+      return `[dsh-superagent prompt revision ${version.revision}]\n${composed}${roomText}\n${current ? mandateInstructions(current.mandate) : ''}${memory}`
+    }, ...(master || room ? { complete: true } : {}) }))
     // A recreated skill scope (e.g. after the skills service restarts) starts empty, so reset `binding.skills` before rebinding.
     const skillScope = agent.ctx.inject(['skills'], scope => {
       binding.scope = scope
@@ -269,7 +285,7 @@ export class Sessions {
     // Recall for a ticket is collected before its first prompt is assembled, so the section above can render it.
     if (ticket) await host.memory?.prepare(ticket).catch(() => {})
     for (const tool of host.memory?.tools(ticket) ?? []) register(tool.name, tool.description, tool.schema, tool.execute)
-    if (master) {
+    if (master || room) {
       // 搜索由官方 tool-web 注入；关掉搜索时停用该插件即可，不必在业务层复制工具。
       binding.disposers.push(agent.ctx.tools.guard(execution => noWait(execution, () => this.routed(agent))))
     } else {

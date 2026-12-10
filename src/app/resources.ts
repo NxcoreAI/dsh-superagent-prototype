@@ -40,6 +40,8 @@ export const RESOURCES: readonly { name: string; holds: string; executor?: true 
   { name: 'ticket/<id>/input/<id>', holds: 'one input it was delivered', executor: true },
   { name: 'trigger/<id>', holds: 'a trigger\'s text, where it went, the message it replies to and the messages around it on its thread',
     executor: true },
+  { name: 'room/<entity>/since', holds: 'what changed on an entity room\'s project, person or matter since the user last looked at it, '
+    + 'as the user\'s wall shows it; the room\'s prompt says when it has anything', executor: true },
   { name: 'settings', holds: 'settings by block, each with the revision a save names: the small blocks whole, the Policy and the Source '
     + 'instances summarized' },
   { name: 'settings/<block>', holds: 'one settings block whole, as orchestrator_settings_save takes it: policy, eval, executor, pause or '
@@ -116,6 +118,13 @@ async function transcript(host: ResourceHost, ticketId: string) {
 }
 
 const ROUTES: readonly Route[] = [
+  ['room/', read => {
+    // room/<entity>/since：网关交来的「自上次以来」，房间提示词里那一行指针指向这里。
+    const [entity, section] = read.rest.split('/')
+    const diff = section === 'since' ? read.host.store.get(KV.rooms.since(entity ?? '')) : undefined
+    if (!diff) throw new Error('Unknown context resource')
+    return text(read, JSON.stringify(diff))
+  }],
   ['tickets', read => {
     const host = main(read), tickets = host.store.tickets.list()
     const card = (ticket: Ticket) => ({ ...ticketCard(ticket), ...host.sessions.modelRetry(runningAssignment(ticket) && workerSessionId(ticket.id)) })

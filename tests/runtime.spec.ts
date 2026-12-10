@@ -1545,7 +1545,7 @@ it('refuses the main Session a bash command that runs sleep and a long job wait,
   const { sessionId } = await acceptedTicket()
   expect(guards.get(sessionId)!(bash('sleep 60'))).toBeUndefined()
   // The main Session's role says so.
-  expect(masterPrompt).toContain('执行者汇报、跟进通知、新候选和后台任务的结果会自己作为消息送来，不用 sleep 或轮询去等')
+  expect(masterPrompt).toContain('Worker reports, follow-up notices, new candidates and background task results arrive as messages on their own; no sleep or polling to wait for them.')
 })
 
 it('reads the main Session\'s preset from a registry with or without presetForSession, and takes standard\'s caps when it cannot', async () => {

@@ -46,6 +46,8 @@ import { Settings } from './settings.ts'
 import { sourceContextOf, type SourceContextDeps } from './source-context.ts'
 import type { ResourceHost } from './resources.ts'
 import { mainTools, type MainToolsHost } from './tools/main.ts'
+import { roomTools } from './tools/room.ts'
+import { Rooms, roomOfSession, roomOfThread, roomSessionId } from './rooms.ts'
 import { executorTools, type ExecutorToolsHost } from './tools/executor.ts'
 
 // Source plugins interact with dsh-superagent exclusively through the `SourceHost` service interface.
@@ -69,6 +71,7 @@ export class Runtime extends Service implements SourceHost {
   readonly executor: DshExecutor
   readonly assessor: MasterAssessor
   readonly outbox: Outbox
+  readonly rooms: Rooms
   readonly engine: Engine
   readonly passes: Passes
   readonly ready: Promise<void>
@@ -124,8 +127,9 @@ export class Runtime extends Service implements SourceHost {
       const memory = this.memory = new AgentMemory(line => ctx.logger.warn('%s', line))
       const sessions = this.sessions = new Sessions({ context: ctx, store, prompts, effects, health: board.claim('models'), masterId,
         lifetime: this.lifetime,
-        closing: () => this.closing(), environment, memory,
-        tools: (agent, ticket) => ticket ? executorTools(this.toolHost, ticket) : mainTools(this.toolHost, agent) })
+        closing: () => this.closing(), environment, memory, get rooms() { return runtime.rooms },
+        tools: (agent, ticket) => ticket ? executorTools(this.toolHost, ticket)
+          : roomOfSession(agent.id) ? roomTools(runtime.toolHost, agent, mainTools(runtime.toolHost, agent)) : mainTools(this.toolHost, agent) })
       const policyChanged: EngineForSettings['policyChanged'] = (from, to, effects) => { this.engine.policyChanged(from, to, effects) }
       this.settings = new Settings({ store, sources, engine: { policyChanged }, health: board, context: ctx, lifetime: this.lifetime, sessions,
         sourceHost: this, setup, requestPass: () => { this.passes.request() } })
@@ -134,8 +138,24 @@ export class Runtime extends Service implements SourceHost {
         repliedTo: trigger => repliedTo({ store, sources }, trigger) })
       this.assessor = new MasterAssessor({ get engine() { return runtime.engine }, commands, get deployment() { return setup.deployment }, effects,
         settings: () => store.settings(), paused: () => this.paused(), threadContext: trigger => sources.threadContext(trigger),
-        deliver: (id, text) => sessions.prompt(masterId, id, text, 'steer'), candidateCard: candidate => candidateCard(links, candidate) })
+        // A candidate on an entity room's thread goes to the room's Session, which exists from then on; any other goes to the main Session.
+        deliver: async (id, text, thread, origin) => {
+          const room = roomOfThread(thread)
+          if (!room) return sessions.prompt(masterId, id, text, 'steer')
+          const agent = await this.rooms.open(room)
+          // A person's message on this room's thread: the room's closing words answer it on the wall.
+          if (origin?.human) this.rooms.asked(agent.id, origin.triggerId)
+          await sessions.prompt(agent.id, id, text, 'steer')
+        }, candidateCard: candidate => candidateCard(links, candidate) })
       const outbox = this.outbox = new Outbox({ store, effects, sources, commands, paused: () => this.paused() })
+      // 对象房间（rooms.ts）：总管和房间按邮箱模型互发；同一句话写进宿主线，用户在墙上能看到是谁说的。
+      const rooms = this.rooms = new Rooms({ store, sessions, stateDir: machine.stateDir,
+        post: async (thread, text, author, replyTo) => {
+          const id = `${author}-send-${key(text)}-${Date.now()}`
+          outbox.send({ id, channel: { source: 'everroom', thread, address: { thread } }, text, kind: 'reply', author, ...(replyTo ? { replyTo } : {}) })
+          await outbox.sent()
+          return id
+        } })
       const { assessor, executor } = this
       const policy = () => settingsPolicy(store.settings(), sources)
       const engine = this.engine = new Engine({ repo: store, scope: sources, policy, assessor, executor,
@@ -164,7 +184,7 @@ export class Runtime extends Service implements SourceHost {
       this.sourceDeps = { store, engine, outbox, commands, sources, get ready() { return runtime.ready },
         get deployment() { return setup.deployment }, configured: () => setup.configured(),
         get setupProblem() { return setup.problem }, get feishuProblem() { return setup.feishuProblem }, receive: trigger => passes.receive(trigger) }
-      this.toolHost = { context: ctx, engine, store, prompts, sessions, settings: this.settings, assessor, resources,
+      this.toolHost = { context: ctx, engine, store, prompts, sessions, settings: this.settings, assessor, resources, rooms,
         get github() { return runtime.context({ kind: 'github', health: ['github'] }) },
         requestPass: () => { passes.request() }, sendReplies: () => outbox.sent(),
         quietly: run => { this.quiet++; try { return run() } finally { this.quiet-- } } }
@@ -236,7 +256,7 @@ export class Runtime extends Service implements SourceHost {
     this.closingFlag = true; const passes = this.passes.stop(); this.stopped.abort()
     try {
       this.assessor.stop()
-      const ids = [this.masterId, ...this.store.tickets.list().map(ticket => workerSessionId(ticket.id))]
+      const ids = [this.masterId, ...this.store.tickets.list().map(ticket => workerSessionId(ticket.id)), ...this.rooms.sessionIds()]
       const agents = ids.map(id => this.ctx.agents.get(id as SessionId)).filter((agent): agent is Agent => agent !== undefined)
       for (const agent of agents) agent.cancel({ kind: 'user' }, { keepInbox: true })
       await Promise.allSettled([passes, this.effects.drain(), ...agents.map(agent => agent.whenIdle())])

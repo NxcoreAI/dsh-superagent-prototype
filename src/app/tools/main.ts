@@ -13,6 +13,8 @@ import type { Sessions } from '../sessions.ts'
 import type { Settings } from '../settings.ts'
 import type { Store } from '../store.ts'
 import { AcknowledgementSchema, readTool, tool, type Tool } from './tool.ts'
+import { roomOfTrigger, roomSendTool } from './room.ts'
+import type { Rooms } from '../rooms.ts'
 
 /** A field one purpose needs; a missing one is the caller's error, answered as a tool refusal. */
 function needed<T>(value: T | undefined, name: string, purpose = 'progress'): T {
@@ -28,6 +30,8 @@ export interface MainToolsHost {
   readonly store: Pick<Store, 'tickets' | 'triggers' | 'threads' | 'atomic' | 'replyStatus' | 'settings'>
   readonly prompts: Pick<Prompts, 'preview' | 'save'>
   readonly sessions: Pick<Sessions, 'status' | 'notify' | 'delivery' | 'modelRetry'>
+  /** Entity rooms the main Session may write to; absent where the deployment has none. */
+  readonly rooms?: Rooms
   readonly settings: Pick<Settings, 'view' | 'block' | 'save' | 'pause' | 'sync'>
   readonly assessor: Pick<MasterAssessor, 'context' | 'read' | 'decide'>
   readonly resources: ResourceHost
@@ -160,6 +164,7 @@ function routeTool(host: MainToolsHost): Tool {
 export function mainTools(host: MainToolsHost, agent: Agent): Tool[] {
   const resources: MainResourceHost = { ...host.resources, sessions: host.sessions, settings: host.settings }
   return [
+    ...(host.rooms ? [roomSendTool({ rooms: host.rooms })] : []),
     readTool('Read one page of a resource the resource parameter lists, such as the ticket list or a ticket. Follow next_offset, and next_resource where a page names one.',
       false, (resource, offset, limit, signal) => readResource(resources, resource, offset, limit, undefined, signal)),
     routeTool(host),
@@ -237,6 +242,9 @@ export function mainTools(host: MainToolsHost, agent: Agent): Tool[] {
         text: z.string().min(1).max(20000),
       }).strict(),
       execute: async args => {
+        // The main Session may not answer on a room's thread: it writes there with room_send, which wakes the room.
+        const target = roomOfTrigger(host.store, args.trigger_id)
+        if (target) throw new Error(`This message sits on the entity room ${target}: that room's agent answers there. Send the room a sentence with room_send instead.`)
         const reply = args.purpose === 'progress'
           ? host.engine.reply({ purpose: 'progress', text: args.text, ticketId: needed(args.ticket_id, 'ticket_id'),
             heartbeatId: needed(args.heartbeat_id, 'heartbeat_id') })

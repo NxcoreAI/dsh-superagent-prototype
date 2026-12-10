@@ -13,6 +13,7 @@ import type {} from '@deepseek-ai/dsh-agent'
 import type { DatabaseSync } from 'node:sqlite'
 import type { SourceHost } from './host.ts'
 import type { Ticket } from '../core/index.ts'
+import { roomOfSession, roomThread } from '../app/rooms.ts'
 
 /** 交给界面的过程条目；字段尽量短，界面每几百毫秒取一次。 */
 export interface ActivityEntry {
@@ -125,6 +126,9 @@ export function registerActivity(ctx: Context, ticketOf: (id: string) => Ticket 
   /** 会话 → 对话与角色；不是这两路会话就返回 undefined。 */
   const where = (sessionId: string): { thread: string; role: 'orchestrator' | 'worker'; ticket?: string; title?: string } | undefined => {
     if (runtime.masterId && sessionId === runtime.masterId) return { thread: 'main', role: 'orchestrator' }
+    // 对象房间：过程记在房间自己的线上，界面上和总管的消息混在一起，用作者区分。
+    const room = roomOfSession(sessionId)
+    if (room) return { thread: roomThread(room), role: 'orchestrator' }
     if (!sessionId.startsWith('worker-')) return undefined
     const ticket = sessionId.slice('worker-'.length)
     let thread = 'main'
