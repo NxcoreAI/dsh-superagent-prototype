@@ -1,5 +1,6 @@
 /** Proactive candidate assessment for the main Session: relays candidate cards, serves bounded context reads, and records outcomes. */
 import type { Agent } from '@deepseek-ai/dsh-agent'
+import type { ImageAttachmentRef } from '@deepseek-ai/dsh-attachment'
 import { z } from 'zod'
 import { reasonText, threadKey, type Assessor, type AssessmentOutcome, type Candidate, type EngineForMainSession,
   type Trigger } from '../core/index.ts'
@@ -14,6 +15,7 @@ import { relatedTickets } from './cards.ts'
 import { textPage } from './context.ts'
 import { AcknowledgementSchema } from './tools/tool.ts'
 import type { Effects } from './effects.ts'
+import { directChat } from './direct-chat.ts'
 
 /** Schema for a short lowercase kebab-case English ticket worktree name (1–4 words, at most 32 characters). */
 export const WorktreeNameSchema = z.string().max(32).regex(/^[a-z]+(?:-[a-z0-9]+){0,3}$/, 'Use 1–4 short English words in lowercase kebab-case, at most 32 characters').describe('Meaningful short English ticket name, e.g. fix-plan-color. Translate Chinese titles into English; no Chinese, pinyin or generic ticket names. 1–4 lowercase words in kebab-case, at most 32 characters.')
@@ -58,8 +60,9 @@ export interface AssessorHost {
   paused(): boolean
   /** Thread context reader for `trigger`'s Source, or `undefined` when the Source has none. */
   threadContext(trigger: Trigger): TriggerContext | undefined
-  /** Delivers a candidate card, once per request ID, to the Session that holds `thread`: a room's own, else the main Session. */
-  deliver(requestId: string, text: string, thread: string, origin?: { triggerId: string; human: boolean }): Promise<void>
+  /** Delivers a candidate card, once per request ID, to the Session that holds `thread`: a room's own, else the main Session.
+   *  Images attached to the trigger travel with the card as native user-message image blocks. */
+  deliver(requestId: string, text: string, thread: string, origin?: { triggerId: string; human: boolean }, images?: readonly ImageAttachmentRef[]): Promise<void>
   candidateCard(candidate: Candidate): Promise<Record<string, unknown>>
 }
 
@@ -87,6 +90,7 @@ export type EvalRead = z.infer<typeof EvalReadSchema>
  * Depends on `SourceRegistry` (via `AssessorHost`) for source-specific thread context and on `Sessions` for deduplicated candidate delivery; the main Session's `orchestrator_eval*` tools call `context`, `read`, and `decide`.
  */
 export class MasterAssessor implements Assessor {
+  readonly individual = directChat
   /** Per-evaluation read caches and thread contexts, keyed by `evalId`. */
   private readonly evals = new Map<string, EvalReads>()
   private readonly controller = new AbortController()
@@ -98,7 +102,8 @@ export class MasterAssessor implements Assessor {
       if (candidate?.evalId !== evalId) return
       const first = candidate.triggers[0]
       await this.host.deliver(`candidate:${evalId}`, JSON.stringify({ kind: 'candidate', ...await this.host.candidateCard(candidate) }), candidate.thread.key,
-        first ? { triggerId: first.id, human: first.human } : undefined)
+        first ? { triggerId: first.id, human: first.human } : undefined,
+        Array.isArray(first?.meta.images) ? first.meta.images as ImageAttachmentRef[] : undefined)
       this.host.engine.candidateDelivered(evalId)
     }, { limit: () => host.paused() ? 0 : 4 })
   }

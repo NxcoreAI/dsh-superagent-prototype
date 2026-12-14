@@ -9,6 +9,10 @@
     # Everroom's desktop chat: the local Gateway feeds messages in and polls replies. The profile supplies its bridge token.
     - id: dsh-superagent-everroom
       name: dsh-superagent/everroom-watch
+    # Baud 的文档理解：office 技能 + 按需下载的 LibreOffice Kit。
+    # node / cli 由 Gateway 生成的 profile 补丁覆盖；这里只负责把技能提供者挂上。
+    - id: skill-office
+      name: '@deepseek-ai/dsh-skill-office'
     # Optional Feishu Source; requires configuring a bot CLI after enabling.
     - id: dsh-superagent-feishu
       name: dsh-superagent/feishu-watch
@@ -127,6 +131,7 @@
               allowParallelInProgress: true
           - id: tool-web
             name: '@deepseek-ai/dsh-tool-web'
+            disabled: !!js process.env.EVERROOM_WEB_SEARCH_ENABLED === '0'
             config:
               fetch: true
               searchTimeoutMs: 60000
@@ -217,6 +222,7 @@
           # 时事检索和用户给的链接：用官方工具，来源与网页内容有统一的引用/安全处理。
           - id: tool-web
             name: '@deepseek-ai/dsh-tool-web'
+            disabled: !!js process.env.EVERROOM_WEB_SEARCH_ENABLED === '0'
             config:
               searchTimeoutMs: 60000
 

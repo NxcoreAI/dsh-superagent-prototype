@@ -1,11 +1,15 @@
 /** The Everroom chat routes everything: a message never goes straight to a ticket the thread already has, so the router decides. */
-import { afterEach, expect, it } from 'vitest'
+import { afterEach, expect, it, vi } from 'vitest'
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { startRuntime, type Host } from './fixtures/host.ts'
-import { everroomKind } from '../src/sources/everroom.ts'
-import type { Trigger } from '../src/core/index.ts'
+import { everroomKind, messageTrigger, nativeImages } from '../src/sources/everroom.ts'
+import { key, type Trigger } from '../src/core/index.ts'
+import type { ImageAttachmentRef } from '@deepseek-ai/dsh-attachment'
 
 let h: Host | undefined
-afterEach(async () => { await h?.stop(); h = undefined })
+afterEach(async () => { vi.useRealTimers(); vi.unstubAllEnvs(); await h?.stop(); h = undefined })
 
 const THREAD = 'everroom:main'
 /** A message the user sent in the desktop chat, as the Everroom source makes it. */
@@ -68,4 +72,225 @@ it('answers a routed question without a ticket, though the ticket on the thread 
   // Nobody took the message up, so the main Session answers it itself: the subscription alone does not make it a ticket's.
   expect(await h.runTool(h.runtime.masterId, 'orchestrator_reply', { purpose: 'answer', trigger_id: question.id, text: '今天没有要紧事。' }))
     .toMatchObject({ status: expect.any(String) })
+})
+
+it('carries native image refs in the trigger meta', () => {
+  const image = { attachmentId: 'att-1', mediaType: 'image/png', bytes: 4, width: 1, height: 1 } as unknown as ImageAttachmentRef
+  const trigger = messageTrigger({ thread: 'main' }, '看这张图', [image])
+  expect(trigger.meta.images).toEqual([image])
+})
+
+it('turns gateway image paths into attachment refs, skipping paths that are not usable images', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'everroom-images-'))
+  const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Wl2nK0AAAAASUVORK5CYII=', 'base64')
+  const path = join(dir, 'dot.png')
+  writeFileSync(path, png)
+  const saved: Array<{ data: Uint8Array; mediaType: string; name?: string }> = []
+  const store = {
+    imageLimits: { maxImageBytes: 1024 * 1024, maxImagesPerMessage: 8, maxMessageImageBytes: 1024 * 1024 },
+    saveImage: async (input: { data: Uint8Array; mediaType: string; name?: string }) => {
+      saved.push(input)
+      return { attachmentId: 'att-1', mediaType: input.mediaType, bytes: input.data.length, width: 1, height: 1 }
+    },
+  }
+  const ctx = { get: (key: string) => key === 'attachments' ? store : undefined }
+  try {
+    const images = await nativeImages(ctx as never, {
+      images: [
+        { path, mime: 'image/png', name: 'dot.png' },
+        { path: '../outside.png', mime: 'image/png' },
+        { path, mime: 'image/heic' },
+      ],
+    })
+    expect(images).toEqual([{ attachmentId: 'att-1', mediaType: 'image/png', bytes: png.length, width: 1, height: 1 }])
+    expect(saved).toHaveLength(1)
+    expect(saved[0]!.name).toBe('dot.png')
+    expect(Buffer.from(saved[0]!.data)).toEqual(png)
+  } finally { rmSync(dir, { recursive: true, force: true }) }
+})
+
+it('runs gateway maintenance outside the main Session while the user chats', async () => {
+  h = await started()
+  const beat = messageTrigger({ text: 'heartbeat', thread: 'main', id: 'mem-beat-1', host: true }, 'heartbeat')
+  // It waits in its own queue, but whatever the main Session says about it goes to the user's chat.
+  expect(beat.threads).toEqual([{ source: 'everroom', id: 'main:host' }])
+  expect(beat.channel).toEqual({ source: 'everroom', thread: 'main', address: { thread: 'main' } })
+  h.runtime.receive(beat)
+  await h.runtime.idle()
+  const maintenance = h.runtime.sessions.maintenanceId
+  expect(h.candidates()).not.toContain(beat.id)
+  expect(h.relays(maintenance)).toContainEqual(expect.objectContaining({ trigger_id: beat.id }))
+  // The heartbeat is still being judged; a message from the user is not held behind it.
+  const next = ask('2', '先帮我看一下明天的安排')
+  h.runtime.receive(next)
+  await h.runtime.idle()
+  expect(h.candidates()).toContain(next.id)
+  expect(h.runtime.store.threads.get('everroom:main:host')!.evaluating).toBeTruthy()
+  expect(h.runtime.store.threads.get(THREAD)!.evaluating).toBeTruthy()
+  expect(h.runtime.chat.snapshot().active?.trigger).toBe(next.id)
+  emit(h, 'assistant/message', { message: { content: [{ type: 'text', text: '后台记录' }] } }, maintenance)
+  expect(h.runtime.store.db.prepare('SELECT id FROM outbox').all()).toHaveLength(0)
+  const sent = await h.runTool(maintenance, 'orchestrator_reply', { purpose: 'notice', trigger_id: beat.id, text: '社区登录过期了。' })
+  expect(sent).toMatchObject({ status: expect.any(String) })
+  const notice = h.runtime.store.db.prepare("SELECT value FROM outbox WHERE value ->> '$.text' = ?").get('社区登录过期了。') as { value: string }
+  expect(JSON.parse(notice.value).channel).toEqual(beat.channel)
+})
+
+function emit(host: Host, type: string, data: unknown, id = host.runtime.masterId) {
+  const agent = host.agents.get(id) as unknown as { session: never }
+  host.ctx.emit('session/event', agent.session, { type, data } as never)
+}
+
+function stream(host: Host, frame: object) {
+  host.ctx.emit('agent/assistant-stream', { agent: host.agents.get(host.runtime.masterId), frame } as never)
+}
+
+it('delivers the model’s own news opening once and follows up with its result', async () => {
+  vi.stubEnv('EVERROOM_WEB_SEARCH_ENABLED', '1')
+  h = await started()
+  const trigger = messageTrigger({ id: 'turn-news', ledgerThread: 't-other' }, '去给我看下今天最新的新闻。')
+  h.runtime.receive(trigger)
+  await h.runtime.idle()
+  expect(h.runtime.store.receipts.get(key('ack', trigger.id))).toBeUndefined()
+  const card = h.relays(h.runtime.masterId).at(-1)
+  expect(card?.next_action).toContain('quick check')
+  expect(card?.next_action).toContain('visible text before tools')
+  expect(card).not.toHaveProperty('already_sent')
+  const line = '我先对一下今天的头条和原始报道。'
+  emit(h, 'assistant/message', { message: { content: [{ type: 'text', text: line }, { type: 'tool-call', name: 'web_search' }] } })
+  await h.runtime.idle()
+  const opening = h.runtime.store.receipts.get(key('ack', trigger.id))
+  expect(opening).toMatchObject({ status: 'sent', kind: 'acknowledgement', replyTo: trigger.id, text: line, channel: { address: { ledgerThread: 't-other' } } })
+  for (const name of ['web_search', 'web_fetch', 'web_fetch']) {
+    emit(h, 'assistant/message', { message: { content: [{ type: 'reasoning', text: 'private' }, { type: 'tool-call', name }] } })
+  }
+  emit(h, 'assistant/message', { message: { content: [{ type: 'text', text: '我再去查。' }, { type: 'tool-call', name: 'web_search' }] } })
+  emit(h, 'assistant/message', { message: { content: [{ type: 'text', text: '查询失败。' }] } })
+  emit(h, 'turn/end', { reason: { kind: 'completed' } })
+  await h.runtime.idle()
+  expect(h.runtime.store.db.prepare('SELECT id FROM outbox ORDER BY rowid').all()).toEqual([{ id: opening!.id }, { id: key('reply', trigger.id, '查询失败。') }])
+})
+
+it('gives the model the disabled search state without speaking on its behalf', async () => {
+  vi.stubEnv('EVERROOM_WEB_SEARCH_ENABLED', '0')
+  h = await started()
+  const trigger = ask('1', '今天有哪些新闻？')
+  h.runtime.receive(trigger)
+  await h.runtime.idle()
+  expect(h.runtime.store.receipts.get(key('ack', trigger.id))).toBeUndefined()
+  expect(h.relays(h.runtime.masterId).at(-1)?.web_search).toContain('Off in Baud')
+})
+
+it('keeps a tool-only lookup silent without publishing reasoning or tool arguments', async () => {
+  h = await started()
+  const trigger = ask('1', 'What happened to the company?')
+  h.runtime.receive(trigger)
+  await h.runtime.idle()
+  expect(h.runtime.store.receipts.get(key('ack', trigger.id))).toBeUndefined()
+  emit(h, 'assistant/message', { message: { content: [{ type: 'reasoning', text: 'private' }, { type: 'tool-call', name: 'web_search', arguments: 'secret' }] } })
+  expect(h.runtime.store.receipts.get(key('ack', trigger.id))).toBeUndefined()
+  expect(h.runtime.store.db.prepare('SELECT id FROM outbox').all()).toHaveLength(0)
+})
+
+it.each(['申请奇绩创坛的原因怎么写？', '你好', '只要结果，查一下新闻', '查一下日程', 'Find me a resume'])('thinking and lookup keywords never create an extra message: %s', async text => {
+  h = await started()
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+  const trigger = ask('1', text)
+  h.runtime.receive(trigger)
+  await h.runtime.idle()
+  await vi.advanceTimersByTimeAsync(20_000)
+  expect(h.runtime.store.receipts.get(key('ack', trigger.id))).toBeUndefined()
+  emit(h, 'assistant/message', { message: { content: [{ type: 'text', text: '直接回答' }] } })
+  emit(h, 'turn/end', { reason: { kind: 'completed' } })
+  expect(h.runtime.store.db.prepare('SELECT id FROM outbox').all()).toEqual([{ id: key('reply', trigger.id, '直接回答') }])
+})
+
+it('does not send a timer acknowledgement during a streamed reply or after completion', async () => {
+  h = await started()
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+  const trigger = ask('1', '明天有什么安排')
+  h.runtime.receive(trigger)
+  await h.runtime.idle()
+  stream(h, { type: 'start', attemptId: 'one' })
+  stream(h, { type: 'chunk', attemptId: 'one', chunk: { type: 'text-delta', text: '上午' } })
+  await vi.advanceTimersByTimeAsync(2000)
+  emit(h, 'assistant/message', { message: { content: [{ type: 'text', text: '上午开会。' }] } })
+  emit(h, 'turn/end', { reason: { kind: 'completed' } })
+  await vi.advanceTimersByTimeAsync(3000)
+  expect(h.runtime.store.receipts.get(key('ack', trigger.id))).toBeUndefined()
+})
+
+it('streams only the current human answer, then commits the opening and final text once and releases the queue', async () => {
+  h = await started()
+  const trigger = messageTrigger({ id: 'turn-1', ledgerThread: 't-other' }, '之前那份简历在哪？')
+  h.runtime.receive(trigger)
+  await h.runtime.idle()
+  for (const form of ['instructions', 'catalog', 'snapshot', 'notice']) {
+    emit(h, 'user/message', { source: { kind: 'context', form }, content: [] })
+  }
+  expect(h.runtime.chat.snapshot().active?.trigger).toBe(trigger.id)
+  stream(h, { type: 'start', attemptId: 'one' })
+  stream(h, { type: 'chunk', attemptId: 'one', chunk: { type: 'reasoning-delta', text: 'private' } })
+  stream(h, { type: 'chunk', attemptId: 'one', chunk: { type: 'text-delta', text: '我去找' } })
+  expect(h.runtime.chat.snapshot().active?.draft).toBe('我去找')
+  stream(h, { type: 'end', attemptId: 'one', outcome: { kind: 'abandoned' } })
+  expect(h.runtime.chat.snapshot().active?.draft).toBe('')
+  emit(h, 'assistant/message', { message: { content: [{ type: 'text', text: '我去翻聊天。' }, { type: 'tool-call', name: 'bash' }] } })
+  expect(h.runtime.store.receipts.get(key('ack', trigger.id))).toMatchObject({ text: '我去翻聊天。', replyTo: trigger.id })
+  expect(h.runtime.engine.candidate(trigger.id)).toBeDefined()
+  const answer = { message: { content: [{ type: 'reasoning', text: 'private' }, { type: 'text', text: '找到了。' }] } }
+  emit(h, 'assistant/message', answer)
+  emit(h, 'assistant/message', answer)
+  emit(h, 'turn/end', { reason: { kind: 'completed' } })
+  await h.runtime.idle()
+  expect(h.runtime.engine.candidate(trigger.id)).toBeUndefined()
+  expect(h.runtime.chat.snapshot().finished).toEqual([{ trigger: trigger.id, failed: false }])
+  expect(h.runtime.store.receipts.get(key('reply', trigger.id, '找到了。'))).toMatchObject({ status: 'sent', channel: { address: { ledgerThread: 't-other' } } })
+  expect(h.runtime.store.db.prepare('SELECT id FROM outbox').all()).toHaveLength(2)
+})
+
+it('does not publish the closing recap after the old reply tool or interrupted drafts', async () => {
+  h = await started()
+  const trigger = ask('1', '你好')
+  h.runtime.receive(trigger)
+  await h.runtime.idle()
+  emit(h, 'assistant/message', { interrupted: true, message: { content: [{ type: 'text', text: '半句' }] } })
+  await h.runTool(h.runtime.masterId, 'orchestrator_reply', { trigger_id: trigger.id, purpose: 'answer', text: '你好！' })
+  emit(h, 'assistant/message', { message: { content: [{ type: 'text', text: '已完成回复。' }] } })
+  emit(h, 'turn/end', { reason: { kind: 'completed' } })
+  expect(h.runtime.store.db.prepare('SELECT id FROM outbox').all()).toEqual([{ id: key('reply', trigger.id, '你好！') }])
+})
+
+it('hands off work once and delivers the ready result to the original conversation', async () => {
+  h = await started()
+  const trigger = messageTrigger({ id: '1', ledgerThread: 't-project' }, '整理文件')
+  h.runtime.receive(trigger)
+  await h.runtime.idle()
+  emit(h, 'assistant/message', { message: { content: [{ type: 'text', text: '我去整理。' }, { type: 'tool-call', name: 'orchestrator_route' }] } })
+  const result = await h.route({ kind: 'accept', trigger_id: trigger.id, title: '整理', worktree_name: 'sort-files', acknowledgement: '收到。' })
+  const ticket = (result.ticket as { ticket_id: string }).ticket_id
+  await h.runtime.idle()
+  for (const id of [h.runtime.masterId, `worker-${ticket}`]) {
+    emit(h, 'assistant/message', { message: { content: [{ type: 'text', text: '内部记录' }] } }, id)
+  }
+  emit(h, 'turn/end', { reason: { kind: 'completed' } })
+  expect(h.runtime.chat.snapshot().finished).toEqual([{ trigger: trigger.id, ticket, failed: false }])
+  expect(h.runtime.store.db.prepare('SELECT id FROM outbox').all()).toEqual([{ id: key('ack', trigger.id) }])
+  await h.runTool(`worker-${ticket}`, 'orchestrator_report', { state: 'ready', summary: '完成整理' })
+  await h.runtime.idle()
+  expect(h.relays(h.runtime.masterId).at(-1)).toMatchObject({ kind: 'worker_report', state: 'ready' })
+  await h.runTool(h.runtime.masterId, 'orchestrator_reply', { purpose: 'result', ticket_id: ticket, text: '文件整理好了。' })
+  expect(h.runtime.store.receipts.get(key('reply', ticket, '文件整理好了。'))).toMatchObject({ status: 'sent', channel: { address: { ledgerThread: 't-project' } } })
+})
+
+it('keeps consecutive chat requests separate when several arrived during a lookup', async () => {
+  h = await started()
+  const requests = [ask('1', '查一下'), ask('2', '有结果吗'), ask('3', '明天呢')]
+  for (const request of requests) h.runtime.receive(request)
+  await h.runtime.idle()
+  emit(h, 'assistant/message', { message: { content: [{ type: 'text', text: '查到了' }] } })
+  emit(h, 'turn/end', { reason: { kind: 'completed' } })
+  await h.runtime.idle()
+  expect(h.runtime.engine.candidate('everroom:2')?.triggers.map(item => item.id)).toEqual(['everroom:2'])
+  expect(h.runtime.store.threads.get(THREAD)?.pending).toEqual(['everroom:3'])
 })

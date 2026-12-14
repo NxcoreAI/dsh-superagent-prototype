@@ -15,6 +15,7 @@ import type { Store } from '../store.ts'
 import { AcknowledgementSchema, readTool, tool, type Tool } from './tool.ts'
 import { roomOfTrigger, roomSendTool } from './room.ts'
 import type { Rooms } from '../rooms.ts'
+import type { DirectChat } from '../direct-chat.ts'
 
 /** A field one purpose needs; a missing one is the caller's error, answered as a tool refusal. */
 function needed<T>(value: T | undefined, name: string, purpose = 'progress'): T {
@@ -32,6 +33,7 @@ export interface MainToolsHost {
   readonly sessions: Pick<Sessions, 'status' | 'notify' | 'delivery' | 'modelRetry'>
   /** Entity rooms the main Session may write to; absent where the deployment has none. */
   readonly rooms?: Rooms
+  readonly chat?: DirectChat
   readonly settings: Pick<Settings, 'view' | 'block' | 'save' | 'pause' | 'sync'>
   readonly assessor: Pick<MasterAssessor, 'context' | 'read' | 'decide'>
   readonly resources: ResourceHost
@@ -61,7 +63,7 @@ const RouteItemSchema = z.object({
   worktree_name: z.string().nullish().describe(`accept: ${WorktreeNameSchema.description ?? ''}`),
   acknowledgement: z.string().nullish().describe(`accept: one brief sentence of at most ${IM_WORDS} words naming the concrete change and intended result in the source language. It is posted as a reply to the original source on acceptance, so do not quote the source; quote an earlier proposal briefly only when the trigger merely confirms it and the sentence does not already state it. No generic I will handle it.`),
   note: z.string().nullish().describe(`accept and attach: ${RoutingNoteSchema.description ?? ''}`),
-  reason: z.string().nullish().describe('ignore and stop: why, at most 500 characters; an ignore needs it.'),
+  reason: z.string().nullish().describe('ignore and stop: why, at most 500 characters; an ignore needs it. Internal, never shown to the person.'),
 }).strict()
 type RouteItem = z.infer<typeof RouteItemSchema>
 type Kind = RouteItem['kind']
@@ -145,6 +147,9 @@ function routeTool(host: MainToolsHost): Tool {
         try {
           const result = route(host, item, decided)
           if ('refused' in result) return { ...head, ...result }
+          if (result.ticketId && (item.kind === 'accept' || item.kind === 'attach')) {
+            host.chat?.routed(item.trigger_id, result.ticketId)
+          }
           for (const id of result.triggerIds ?? []) if (!decided.has(id)) decided.set(id, item.trigger_id)
           const ticket = result.ticketId ? host.store.tickets.get(result.ticketId) : undefined
           return { ...head, ...(result.decision ? { decision: result.decision } : {}), reason: result.reason,
@@ -232,7 +237,7 @@ export function mainTools(host: MainToolsHost, agent: Agent): Tool[] {
     }),
     tool({
       name: 'orchestrator_reply',
-      description: `Send a human-facing message as the replies section says; the gate refuses anything else. purposes: answer (an original human question), result (a ready or finished ticket), attention (needs human action), progress (answers a ticket_heartbeat; needs ticket_id and heartbeat_id), notice (a background event such as memory_heartbeat; needs trigger_id, only when presence says to speak). Feishu IM has a word limit; the Everroom chat has none — give the whole answer there.`,
+      description: `Use ordinary text for a direct Everroom main chat candidate. Use this tool for other channels and worker reports. Purposes: answer (an original human question), result (a ready or finished ticket), attention (needs human action), progress (answers a ticket_heartbeat; needs ticket_id and heartbeat_id), notice (a background event such as memory_heartbeat; needs trigger_id, only when presence says to speak). Feishu IM has a word limit; the Everroom chat has none — give the whole answer there.`,
       schema: z.object({
         trigger_id: z.string().optional().describe('The original human question, for an answer; a background event, for a notice.'),
         ticket_id: z.string().optional(),
@@ -252,6 +257,7 @@ export function mainTools(host: MainToolsHost, agent: Agent): Tool[] {
           ? host.engine.reply({ purpose: 'notice', text: args.text, triggerId: needed(args.trigger_id, 'trigger_id', 'notice') })
           : host.engine.reply({ purpose: args.purpose, text: args.text, ...(args.trigger_id ? { triggerId: args.trigger_id } : {}),
             ...(args.ticket_id ? { ticketId: args.ticket_id } : {}), ...(args.human_action ? { question: args.human_action } : {}) })
+        if (args.purpose === 'answer' && args.trigger_id) host.chat?.replied(args.trigger_id)
         await host.sendReplies()
         return { status: host.store.replyStatus(reply.id) ?? reply.status }
       },

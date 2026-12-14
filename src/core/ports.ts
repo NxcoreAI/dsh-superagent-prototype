@@ -53,6 +53,7 @@ export type AssessmentOutcome =
 /** Semantic judgement. `request` queues the assessment, idempotently per `evalId`; the outcome returns through `Engine.decide`. */
 export interface Assessor {
   request(candidate: Candidate): void
+  individual?(trigger: Trigger): boolean
   /** Called whenever an eval ends, decided or not, so the assessor drops what it kept for it. */
   release?(evalId: string): void
 }

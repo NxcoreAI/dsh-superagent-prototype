@@ -1,5 +1,6 @@
 /** Lifecycle, prompt/tool/skill decoration, message delivery, and budget retry tracking for orchestrator and worker DSH sessions. */
 import type { Context } from '@deepseek-ai/cordis'
+import type { ImageAttachmentRef } from '@deepseek-ai/dsh-attachment'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import type { MessageId } from '@deepseek-ai/dsh-llm'
 import { scopeParentOf } from '@deepseek-ai/dsh-scope'
@@ -34,6 +35,7 @@ export interface SessionsHost {
   /** The `models` health entry, which reports managed sessions waiting on a model-budget retry. */
   readonly health: HealthEntry
   readonly masterId: string
+  chatBusy?(): boolean
   readonly lifetime: AbortSignal
   closing(): boolean
   /** Execution environment variables for `ticket`, rendered into its worker's system prompt. */
@@ -99,6 +101,7 @@ function noWait({ name, arguments: input }: { name: string; arguments: unknown }
  * Feeds session events into `RetryHealth` to report model budget waits on the `models` `HealthEntry`, and durably records which prompt revisions each session has worked under in `Store` (`KV.sessions.prompts`) to authorize prompt version reads.
  */
 export class Sessions {
+  get maintenanceId() { return `maintenance-${this.host.masterId}` }
   private readonly agentDelivery: AgentDelivery
   /** Decorated agents mapped to their registered disposers and skill scope until the agent is disposed or `Sessions.dispose()` runs. */
   private readonly bindings = new Map<Agent, SessionBinding>()
@@ -109,7 +112,7 @@ export class Sessions {
     this.ctx = host.context
     this.agentDelivery = new AgentDelivery(host.context)
     // Deliver relays and notices to the main Session in the order they were queued.
-    host.effects.handle('relay', ({ text }, requestId) => this.prompt(host.masterId, requestId, text, 'steer'), { ordered: true })
+    host.effects.handle('relay', ({ text }, requestId) => this.prompt(host.masterId, requestId, text, host.chatBusy?.() ? 'queue' : 'steer'), { ordered: true })
     host.effects.handle('notice', ({ value, summary }, name) => this.inject(name, value, summary), { ordered: true })
   }
   /** Subscribes to host agent and session events so newly created sessions are decorated and model-budget retries are reflected in health. Call once at startup. */
@@ -132,7 +135,7 @@ export class Sessions {
     ctx.inject(['agentPresets'], child => {
       child.on('agent-preset/selected', (sessionId, preset) => {
         const ticketId = ticketOfSession(sessionId), agent = ctx.agents.get(sessionId as SessionId)
-        const ours = sessionId === this.host.masterId || roomOfSession(sessionId) ? ROUTER_PRESET
+        const ours = sessionId === this.host.masterId || sessionId === this.maintenanceId || roomOfSession(sessionId) ? ROUTER_PRESET
           : ticketId && this.host.store.tickets.get(ticketId) ? WORKER_PRESET : undefined
         if (!ours || preset === ours || !agent) return
         const presets = child.get('agentPresets') as { select(agent: Agent, preset: string): Promise<string> }
@@ -173,10 +176,10 @@ export class Sessions {
   }
   /** Deliver a message once per request id: to the next turn, the current one, or `inject`ed with its label without waking the agent. */
   async prompt(sessionId: string, requestId: string, text: string, mode: 'queue' | 'steer' | { inject: string }, authorize?: () => void,
-    accepted?: () => void): Promise<void> {
+    accepted?: () => void, images: readonly ImageAttachmentRef[] = []): Promise<void> {
     const result = await this.ctx.sessionController.resolveAgent(sessionId as SessionId)
     if ('error' in result) throw result.error
-    await this.agentDelivery.send(result.agent, key(requestId), text, mode, this.host.lifetime, authorize, accepted)
+    await this.agentDelivery.send(result.agent, key(requestId), text, mode, this.host.lifetime, authorize, accepted, images)
   }
   /** The id of the message `prompt` delivers under `requestId`, which DSH's inbox events name it by. */
   promptedId(requestId: string): MessageId { return messageId(key(requestId)) }
@@ -245,7 +248,8 @@ export class Sessions {
   private async decorate(agent: Agent): Promise<void> {
     if (this.bindings.has(agent)) return
     const host = this.host
-    const master = agent.id === host.masterId
+    const maintenance = agent.id === this.maintenanceId
+    const master = agent.id === host.masterId || maintenance
     const room = master ? undefined : roomOfSession(agent.id)
     const ticket = master || room ? undefined : this.ticketOf(agent)
     if (!master && !ticket && !room) { this.limitSubagent(agent); return }
@@ -268,7 +272,8 @@ export class Sessions {
       const composed = host.prompts.compose(version.config, master ? 'orchestrator' : room ? 'room' : 'worker', current ? host.environment(current) : undefined)
       // The master's and a room's section is `complete`, so memory goes inside the composed text rather than beside it.
       const memory = host.memory?.text(master || room ? undefined : current) ?? ''
-      return `[dsh-superagent prompt revision ${version.revision}]\n${composed}${roomText}\n${current ? mandateInstructions(current.mandate) : ''}${memory}`
+      const role = maintenance ? '\nThis session handles background maintenance only. Work the backlog here. Use orchestrator_reply purpose=notice only for a useful update. Finish the candidate with orchestrator_route ignore after recording the verdict. Ordinary text stays private.' : ''
+      return `[dsh-superagent prompt revision ${version.revision}]\n${composed}${roomText}\n${current ? mandateInstructions(current.mandate) : ''}${memory}${role}`
     }, ...(master || room ? { complete: true } : {}) }))
     // A recreated skill scope (e.g. after the skills service restarts) starts empty, so reset `binding.skills` before rebinding.
     const skillScope = agent.ctx.inject(['skills'], scope => {

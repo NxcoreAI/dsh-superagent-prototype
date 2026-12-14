@@ -6,22 +6,35 @@ import type { Context } from '@deepseek-ai/cordis'
 import s from '@deepseek-ai/schemastery'
 import { z } from 'zod'
 import type { IncomingMessage, ServerResponse } from 'node:http'
-import type { OutboundMessage, Trigger } from '../core/index.ts'
+import { readFile, stat } from 'node:fs/promises'
+import { isAbsolute } from 'node:path'
+import type { AttachmentStore, ImageAttachmentRef, ImageMediaType } from '@deepseek-ai/dsh-attachment'
+import { threadKey, type OutboundMessage, type Trigger } from '../core/index.ts'
 import { sourceContext, type SourceContext } from './host.ts'
 import type { ChannelLink, SourceKind } from './kind.ts'
 import { registerActivity, type ActivityEntry, type ActivityLog } from './everroom-activity.ts'
+import type { DirectChat } from '../app/direct-chat.ts'
 import { parseEntity, roomOfThread, roomThread, type Author, type Rooms, type RoomSince } from '../app/rooms.ts'
 
 export const SOURCE = 'everroom'
 export const EverroomConfigSchema = z.object({}).strict()
 export type EverroomConfig = z.infer<typeof EverroomConfigSchema>
 
+/** The image formats the attachment service accepts; the Gateway has already sniffed and named the file. */
+const IMAGE_MEDIA_TYPES: Record<string, ImageMediaType> = {
+  'image/png': 'image/png',
+  'image/jpeg': 'image/jpeg',
+  'image/webp': 'image/webp',
+  'image/gif': 'image/gif',
+}
+
 /** One reply the Engine sent for an Everroom thread. */
-interface Delivered { seq: number; id: string; thread: string; text: string; kind: OutboundMessage['kind']; ticket_id?: string; reply_to?: string; at: string;
+interface Delivered { seq: number; id: string; thread: string; text: string; kind: OutboundMessage['kind']; ticket_id?: string; reply_to?: string; at: string; ledgerThread?: string;
   /** 总管和对象房间互发时：这句话是谁说的；用户和工单的回复没有这个字段。 */
   author?: Author }
 let seq = 0
 const delivered: Delivered[] = []
+const subscribers = new Set<() => void>()
 const KEEP = 500
 /** 这一进程的 outbox 身份：delivered 只活在内存里，宿主一重启序号就从头开始。网关靠它把游标归零。 */
 const OUTBOX_BOOT = `${process.pid}-${Date.now()}`
@@ -40,10 +53,12 @@ export const everroomKind: SourceKind<EverroomConfig> = {
   channel: {
     send: async (_host, message) => {
       delivered.push({ seq: ++seq, id: message.id, thread: message.channel.thread, text: message.text, kind: message.kind,
+        ...message.channel.address.ledgerThread ? { ledgerThread: message.channel.address.ledgerThread } : {},
         ...message.ticketId ? { ticket_id: message.ticketId } : {}, ...message.replyTo ? { reply_to: message.replyTo } : {},
         ...message.author ? { author: message.author } : {},
         at: new Date().toISOString() })
       if (delivered.length > KEEP) delivered.splice(0, delivered.length - KEEP)
+      for (const notify of subscribers) notify()
       return 'sent'
     },
     link: (): ChannelLink => ({ url: '', label: { zh: 'Everroom', en: 'Everroom' } }),
@@ -57,7 +72,7 @@ export const everroomKind: SourceKind<EverroomConfig> = {
 }
 
 export const name = 'dsh-superagent-everroom'
-export const inject = ['orchestrator', 'webServer']
+export const inject = ['orchestrator', 'webServer', 'attachments']
 export const Config = s.object({
   token: s.string().required().description('要求本地 Gateway 在 x-everroom-bridge 请求头里带上的口令。'),
 })
@@ -125,7 +140,7 @@ export function apply(ctx: Context, config: { token: string }): void {
     ready.report('everroom', { state: 'ready', detail: '' })
     return ctx.webServer.register({
       kind: 'prefix', path: '/everroom',
-      handler: (req, res) => { void handle(ready, config.token, activity, req, res, rooms()) },
+      handler: (req, res) => { void handle(ctx, ready, config.token, activity, req, res, rooms()) },
     })
   }, 'everroom: bridge route')
   // 工单心跳：任务 Agent 跑得久的时候，总管按规矩是不出声的。隔几分钟叫它看一眼这张工单，
@@ -136,90 +151,7 @@ export function apply(ctx: Context, config: { token: string }): void {
     timer.unref?.()
     return () => clearInterval(timer)
   }, 'everroom: ticket heartbeat')
-  // 记忆心跳：一条周期任务，问本地 Gateway「到点了没、这轮有什么要做的」。
-  // 活跃与否由网关判断（活跃 5 分钟一拍、闲置 30 分钟一拍）；没事就安静地把游标推过去，不叫总管。
-  ctx.effect(() => {
-    const timer = setInterval(() => { void memoryHeartbeat(source) }, MEMORY_BEAT_TICK_MS)
-    timer.unref?.()
-    return () => clearInterval(timer)
-  }, 'everroom: memory heartbeat')
 }
-
-// ── 记忆心跳 ──
-// 网关只算差量，不调模型；这里拿到清单才唤醒总管。空转不花钱。
-const MEMORY_BEAT_TICK_MS = 30_000
-const MEMORY_BASE = (process.env.EVERROOM_MEMORY_URL ?? '').replace(/\/v1\/memory\/?$/, '')
-const MEMORY_TOKEN = process.env.EVERROOM_MEMORY_TOKEN ?? ''
-
-interface HeartbeatView {
-  ok?: boolean
-  nextAt?: number
-  wake?: boolean
-  held?: { bot?: number; screen?: number }
-  due?: { total?: number; chat?: unknown[]; phone?: unknown[]; commitments?: unknown[]; watch?: unknown[]; community?: unknown[] }
-}
-
-async function memoryHeartbeat(source: SourceContext | undefined): Promise<void> {
-  if (!MEMORY_BASE || !MEMORY_TOKEN) return
-  const headers = { 'content-type': 'application/json', 'x-everroom-memory': MEMORY_TOKEN }
-  try {
-    // 整个请求给 15 秒：网关那边判一拍最多等模型 10 秒（gateway/decide/gate.mjs），
-    // 用户机器慢、模型冷的时候也够把这一拍问完，不至于被掐掉就当没发生。
-    const res = await fetch(`${MEMORY_BASE}/v1/memory/heartbeat`, { headers, signal: AbortSignal.timeout(15_000) })
-    if (!res.ok) return
-    const view = await res.json() as HeartbeatView
-    if (Number(view.nextAt ?? 0) > Date.now()) return
-    const due = view.due ?? {}
-    const total = Number(due.total ?? 0)
-    // 叫不叫由网关按事实定：人写的消息、机器人点名你或报错、同主题连着的几屏、到期承诺、
-    // 你让它盯着的事、可以发一条的社区信号。机器人回执和零散屏幕只进清单，不单独叫醒。
-    if (!view.wake) {
-      await fetch(`${MEMORY_BASE}/v1/memory/heartbeat/beat`, {
-        method: 'POST', headers,
-        body: JSON.stringify({ quiet: true, total, due, held: view.held ?? null }),
-        signal: AbortSignal.timeout(10_000),
-      })
-      return
-    }
-    if (!source) return
-    // 心跳也得是一条带 channel 的 Trigger，总管手上才有 trigger_id，能用现成的 orchestrator_reply 回话。
-    // 以前走 sessions.relay：话进了会话，却没有任何可以回写的地址，界面永远收不到。
-    const at = new Date().toISOString()
-    const id = `${SOURCE}:mem-beat-${Date.now()}`
-    try {
-      await source.receive({
-        id,
-        source: SOURCE,
-        threads: [{ source: SOURCE, id: 'main' }],
-        // 宿主自己的后台事件，不是「我」发的：human=false + meta.host，网关按 host event 放行，
-        // 不借用用户身份，也不会被当成真人 request 或触发工单 resume。
-        actor: { source: SOURCE, id: 'host' },
-        human: false,
-        addressed: 'direct',
-        at,
-        // trigger_id 也写进正文：总管回复时不用去翻候选信封。
-        text: JSON.stringify({ kind: 'memory_heartbeat', trigger_id: id, note: HEARTBEAT_NOTE, due }),
-        channel: { source: SOURCE, thread: 'main', address: { thread: 'main' } },
-        meta: { thread: 'main', heartbeat: true, host: true },
-      })
-    } catch { /* 投不进去就等下一拍 */ }
-    await fetch(`${MEMORY_BASE}/v1/memory/heartbeat/beat`, {
-      method: 'POST', headers,
-      body: JSON.stringify({ total, due, held: view.held ?? null }), signal: AbortSignal.timeout(10_000),
-    })
-  } catch { /* 网关没起来或口令不对：下一拍再试 */ }
-}
-
-/** 心跳清单交给总管时唯一要说清的事：这不是用户的话；要开口只能用 orchestrator_reply。 */
-const HEARTBEAT_NOTE = '这是后台心跳，不是用户在说话，也不是新任务。按 presence 技能处理这份清单：'
-  + '有值得开口的（有用 / 温度 / 洞察）就用 orchestrator_reply purpose=notice、trigger_id 用 trigger_id 字段说出去，只写正文；'
-  + '没有就沉默，不用回复——沉默是常态。'
-  + '回完（或决定不说）用 orchestrator_route 把这条候选判 ignore，除非清单里确实有要动手的事。'
-  + '清单里的机器人回执和零散屏幕不单独构成本拍的理由，别被它们带走。'
-  + '清单里有 community 的话，再想想最近一两天有没有一件值得公开说的事：有就按 community 技能直接发，不用问用户；没有就跳过。'
-  + '该写进记忆的（四问都过）就写；值得记住的日子写 type=moment。'
-  + '不管说不说，最后都用 presence 里的 heartbeat 命令记一条 verdict，写清你的判断。'
-  + '要细节用 chat / phone / context 技能。'
 
 /** 多久扫一次；开工后等多久、同一张单两次心跳隔多久、刚说过话多久内不催。
  *  跑多久就盯多久：单子还在跑就一直每 5 分钟催一次，不设上限——
@@ -485,8 +417,71 @@ async function createScheduledTask(
   }
 }
 
+/**
+ * 网关把图片先存成本机文件；这里把它们交给宿主的附件服务，换成能在用户消息里直接携带的引用。
+ * 读不到、格式不支持或超过部署上限就不带原生图——文字块里的路径仍然是退路。
+ */
+export async function nativeImages(ctx: Context, input: Record<string, unknown>): Promise<ImageAttachmentRef[]> {
+  const store = ctx.get('attachments') as AttachmentStore | undefined
+  if (!store) { ctx.logger?.warn('everroom: attachments service unavailable; images stay as paths'); return [] }
+  if (!Array.isArray(input.images)) return []
+  const images: ImageAttachmentRef[] = []
+  const limit = Math.min(8, store.imageLimits.maxImagesPerMessage)
+  for (const raw of input.images.slice(0, limit)) {
+    if (!raw || typeof raw !== 'object') continue
+    const item = raw as { path?: unknown; mime?: unknown; name?: unknown }
+    const path = typeof item.path === 'string' ? item.path : ''
+    const mediaType = IMAGE_MEDIA_TYPES[typeof item.mime === 'string' ? item.mime : '']
+    if (!path || !isAbsolute(path) || !mediaType) continue
+    try {
+      const info = await stat(path)
+      if (!info.isFile() || info.size > Math.min(store.imageLimits.maxImageBytes, store.imageLimits.maxMessageImageBytes)) continue
+      const data = await readFile(path)
+      const name = typeof item.name === 'string' ? item.name.trim().slice(0, 120) : ''
+      images.push(await store.saveImage({ data, mediaType, ...(name ? { name } : {}) }))
+    } catch (error) { ctx.logger?.warn(`everroom: image attach failed for ${path}: ${String(error)}`) }
+  }
+  return images
+}
+
+function streamReplies(res: ServerResponse, chat: DirectChat, trigger: string, after: number) {
+  let cursor = after > seq ? 0 : after
+  let scheduled: ReturnType<typeof setTimeout> | undefined
+  let blocked = false
+  const flush = () => {
+    clearTimeout(scheduled)
+    scheduled = undefined
+    if (res.destroyed || res.writableEnded || blocked) return
+    const snapshot = chat.snapshot()
+    const active = snapshot.active?.trigger === trigger ? snapshot.active : undefined
+    const finished = snapshot.finished.filter(item => item.trigger === trigger)
+    const ticket = finished[0]?.ticket
+    const messages = delivered.filter(message => message.seq > cursor && message.thread === 'main'
+      && (message.reply_to === trigger || (ticket && message.ticket_id === ticket)))
+    cursor = seq
+    blocked = !res.write(JSON.stringify({ messages, cursor, boot: OUTBOX_BOOT, chat: { active, finished } }) + '\n')
+    if (blocked) res.once('drain', () => { blocked = false; flush() })
+  }
+  const notify = () => {
+    if (!scheduled && !blocked) scheduled = setTimeout(flush, 32)
+  }
+  const unsubscribe = chat.subscribe(id => { if (id === trigger) notify() })
+  subscribers.add(notify)
+  const pulse = setInterval(flush, 400)
+  const deadline = setTimeout(() => res.end(), 610_000)
+  res.once('close', () => {
+    unsubscribe()
+    subscribers.delete(notify)
+    clearTimeout(scheduled)
+    clearTimeout(deadline)
+    clearInterval(pulse)
+  })
+  res.writeHead(200, { 'content-type': 'application/x-ndjson; charset=utf-8', 'cache-control': 'no-store' })
+  flush()
+}
+
 /** The user's message becomes one Trigger on the thread; replies already sent wait for the Gateway's next poll. */
-async function handle(source: SourceContext, token: string, activity: ActivityLog, req: IncomingMessage, res: ServerResponse, rooms?: Rooms): Promise<void> {
+async function handle(ctx: Context, source: SourceContext, token: string, activity: ActivityLog, req: IncomingMessage, res: ServerResponse, rooms?: Rooms): Promise<void> {
   if (!token || req.headers['x-everroom-bridge'] !== token) return json(res, 403, { error: 'unauthorized' })
   const url = new URL(req.url ?? '/', 'http://127.0.0.1')
   // 过程流：`after` 是上次拿到的序号，`thread` 限定某个对话（空 = 所有）。
@@ -498,9 +493,13 @@ async function handle(source: SourceContext, token: string, activity: ActivityLo
   }
   if (req.method === 'GET' && url.pathname === '/everroom/outbox') {
     const after = Number(url.searchParams.get('after') ?? 0) || 0
+    const direct = (ctx.orchestrator as unknown as { chat?: DirectChat }).chat
+    const trigger = url.searchParams.get('stream')
+    if (trigger && direct) return streamReplies(res, direct, trigger, after)
     const messages = delivered.filter(message => message.seq > after)
     // boot 让网关知道宿主重启了；head 是这一进程发到过的最新序号，旧网关也能靠它发现“游标跑到前面去了”。
-    return json(res, 200, { messages, cursor: messages.at(-1)?.seq ?? after, boot: OUTBOX_BOOT, head: seq })
+    const chat = direct?.snapshot()
+    return json(res, 200, { messages, cursor: messages.at(-1)?.seq ?? after, boot: OUTBOX_BOOT, head: seq, chat })
   }
   // 「自上次以来」：网关按用户上次打开的时间算好这个对象的变化，交过来存一份；房间的提示词只放一行指针，全文走资源
   // room/<entity>/since。网关下一次问同样的问题（比如重开房间）时也能从这里拿回同一份。
@@ -522,26 +521,43 @@ async function handle(source: SourceContext, token: string, activity: ActivityLo
   try { input = await body(req) } catch (error) { return json(res, 400, { error: String(error instanceof Error ? error.message : error) }) }
   const text = String(input.text ?? '').trim()
   if (!text) return json(res, 400, { error: 'empty text' })
-  const thread = String(input.thread ?? 'main') || 'main'
-  const at = Number.isFinite(Date.parse(String(input.at ?? ''))) ? new Date(String(input.at)).toISOString() : new Date().toISOString()
-  const id = String(input.id ?? '') || `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
-  const trigger: Trigger = {
-    id: `${SOURCE}:${id}`,
-    source: SOURCE,
-    threads: [{ source: SOURCE, id: thread }],
-    actor: { source: SOURCE, id: String(input.actor ?? 'me') },
-    human: true,
-    addressed: 'direct',
-    at,
-    text,
-    channel: { source: SOURCE, thread, address: { thread } },
-    // 对象房间的一条线：thread 是 entity:<kind>:<id>；entity 是状态页的对象 id（person:1），网关一起送来。
-    meta: { thread, ...typeof input.entity === 'string' && parseEntity(input.entity) ? { entity: input.entity } : {},
-      ...typeof input.entity_name === 'string' && input.entity_name.trim() ? { entity_name: input.entity_name.trim() } : {} },
-  }
+  const images = await nativeImages(ctx, input)
+  const trigger = messageTrigger(input, text, images)
+  const thread = trigger.channel!.thread
+  const host = trigger.meta.host === true
   const room = roomOfThread(thread)
   if (room && typeof input.entity_name === 'string' && input.entity_name.trim()) void rooms?.open(room, input.entity_name.trim())
   const result = await source.receive(trigger)
-  source.threads.describe(`${SOURCE}:${thread}`, { label: room ? `${rooms?.nameOf(room) ?? room.id} 房间` : '总管' })
+  const label = room ? `${rooms?.nameOf(room) ?? room.id} 房间` : '总管'
+  source.threads.describe(threadKey(trigger.threads[0]!), { label: host ? `${label} 后台` : label })
   return json(res, 200, { trigger: trigger.id, result })
+}
+
+/** One posted Everroom message as a Trigger. Gateway background events queue on their own thread but answer on the conversation's channel. */
+export function messageTrigger(input: Record<string, unknown>, text: string, images: readonly ImageAttachmentRef[] = []): Trigger {
+  const thread = String(input.thread ?? 'main') || 'main'
+  const at = Number.isFinite(Date.parse(String(input.at ?? ''))) ? new Date(String(input.at)).toISOString() : new Date().toISOString()
+  const id = String(input.id ?? '') || `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
+  // 网关自己的后台事件（心跳门铃）：不是「我」发的，human=false + meta.host 才过策略门。
+  const host = input.host === true
+  const ledgerThread = !host && thread === 'main' && typeof input.ledgerThread === 'string' ? input.ledgerThread : undefined
+  // 一条线同一时间只判一条候选。网关的后台事件排在自己的线上，不占用户那条线的名额：
+  const queue = host ? `${thread}:host` : thread
+  return {
+    id: `${SOURCE}:${id}`,
+    source: SOURCE,
+    threads: [{ source: SOURCE, id: queue }],
+    actor: { source: SOURCE, id: host ? 'host' : String(input.actor ?? 'me') },
+    human: !host,
+    addressed: 'direct',
+    at,
+    text,
+    channel: { source: SOURCE, thread, address: { thread, ...(ledgerThread ? { ledgerThread } : {}) } },
+    // 对象房间的一条线：thread 是 entity:<kind>:<id>；entity 是状态页的对象 id（person:1），网关一起送来。
+    // images 是已进宿主附件库的图片引用；评估投递时会和文字一起放进主 Session 的用户消息。
+    meta: { thread, ...(host ? { host: true, heartbeat: true } : {}),
+      ...(images.length ? { images: [...images] } : {}),
+      ...typeof input.entity === 'string' && parseEntity(input.entity) ? { entity: input.entity } : {},
+      ...typeof input.entity_name === 'string' && input.entity_name.trim() ? { entity_name: input.entity_name.trim() } : {} },
+  }
 }

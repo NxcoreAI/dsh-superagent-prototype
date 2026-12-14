@@ -37,9 +37,8 @@ interface Skill { name: string; description: string; content: string }
  * Maximum combined character count of system prompt and tool definitions per role (~5% above baseline).
  * Lower this limit when shrinking model-facing text; raise it only intentionally and explain why in the commit message.
  */
-// English single-source prompts measure 62,373 for the orchestrator and 40,952 for a worker. Rooms add `room_send` to the
-// orchestrator (+896) and the room resource to the worker's orchestrator_read (+188).
-const BUDGET: Record<Role, number> = { orchestrator: 63_300, worker: 41_200 }
+// English single-source prompts, rooms and the reply-first/reply-verification rules measure 64,416 for the orchestrator and 41,577 for a worker.
+const BUDGET: Record<Role, number> = { orchestrator: 64_450, worker: 41_600 }
 const PROMPTS = 'prompts/, skills/', TOOLS = 'src/app/tools/', SESSIONS = 'src/app/sessions.ts'
 const NOTICES = 'src/app/notices.ts', LINKS = 'src/app/links.ts', ASSESSMENT = 'src/app/assessment.ts'
 const EXECUTOR = 'src/executor/dsh.ts', ERRORS = 'src/core/errors.ts'

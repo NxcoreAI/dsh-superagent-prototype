@@ -13,7 +13,7 @@ import { key, said, type Decision, type Thread, type Ticket, type Trigger } from
 const RULES: [rule: string, file: string, says: string[], gone?: string[]][] = [
   ['A question a chat settles is answered, not ticketed', 'dispatch',
     ['answer with orchestrator_reply purpose=answer and that trigger_id, then ignore the candidate',
-      'Accept when the person asks for something to be made, changed, checked or produced']],
+      'Accept substantial work', 'Write drafts and give advice directly in chat']],
   ['Nothing in a chat is left unanswered, even when it needs no ticket', 'dispatch',
     ['An explicit message in a chat window is never left unanswered', 'silence reads as an assistant that is broken']],
   ['A message attaches to a ticket only on an explicit pointer', 'dispatch',
@@ -64,6 +64,17 @@ const RULES: [rule: string, file: string, says: string[], gone?: string[]][] = [
     ['Every later message on a subscribed thread, from any participant or bot, reaches the subscribed tickets as context'], ['go directly to their worker']],
   ['The gate admits a candidate through the admission table in the Source\'s part of the Policy', 'subscriptions',
     ['(an allowed sender\'s mention, the admission table in the Source\'s part of the Policy, or a thread that already has tickets)']],
+  ['The main Session chooses an opening based on the work ahead', 'orchestrator',
+    ['Default to one direct answer', 'time spent thinking need no preamble', 'visible plain text before the first tool call', 'acceptance acknowledgement as that line']],
+  ['Quick checks and result-only requests need no opening', 'replies',
+    ['Use one reply for a quick check', 'Skip the opening if the person wants only the result']],
+  ['A status lookup is silent', 'dispatch', ['read open and ended tickets silently']],
+  ['A decision reason or a message elsewhere is not a reply in the window', 'orchestrator',
+    ['A stop, a hold or an ignore is an action, not a reply']],
+  ['A decision reason or a message elsewhere is not a reply in the window', 'dispatch',
+    ['An ignore\'s reason is internal', 'a message sent in a Peer or Feishu chat is not a reply here', 'list the window with the messages skill']],
+  ['A decision reason or a message elsewhere is not a reply in the window', 'replies',
+    ['Only the reply tool\'s message appears in this window', 'Before deciding a message was already answered, list the window']],
   ['A question goes back where the person who raised it wrote', 'replies',
     ['The host replies where the person who raised the question wrote, else to the original ticket source.'],
     ['The host replies to the original ticket source', 'not the latest GitHub thread']],
@@ -122,8 +133,8 @@ it.each(RULES)('%s (%s)', (_rule, file, says, gone = []) => {
 })
 
 it('keeps each role\'s own instructions short', () => {
-  // English is the single source now: these text lengths are 2,640 for the orchestrator and 996 for a worker.
-  expect(masterPrompt.length).toBeLessThan(2700)
+  // English is the single source now: these text lengths are 2,855 for the orchestrator and 996 for a worker.
+  expect(masterPrompt.length).toBeLessThan(2900)
   expect(workerPrompt.length).toBeLessThan(1000)
 })
 
