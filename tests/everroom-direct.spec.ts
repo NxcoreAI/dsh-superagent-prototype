@@ -12,6 +12,7 @@ let h: Host | undefined
 afterEach(async () => { vi.useRealTimers(); vi.unstubAllEnvs(); await h?.stop(); h = undefined })
 
 const THREAD = 'everroom:main'
+const conversations = (host: Host) => host.relays(host.runtime.masterId).filter(item => item.kind === 'conversation')
 /** A message the user sent in the desktop chat, as the Everroom source makes it. */
 const ask = (id: string, text: string): Trigger => ({
   id: `everroom:${id}`, source: 'everroom', threads: [{ source: 'everroom', id: 'main' }],
@@ -41,7 +42,7 @@ it('sends every message on a thread a ticket already has to the router, not to t
   // Nothing reached the worker; the message waits on the main Session, which decides whether it is new work, a follow-up
   // to the ticket, or a question it answers itself.
   expect(h.relays(sessionId)).toEqual([])
-  expect(h.candidates()).toContain(next.id)
+  expect(conversations(h)).toContainEqual(expect.objectContaining({ trigger_id: next.id, text: next.text }))
   expect(h.runtime.store.triggers.disposition(next.id)).toMatchObject({ fanout: [], evalId: expect.any(String) })
 })
 
@@ -51,7 +52,7 @@ it('keeps the thread subscribed after routing, and a routed follow-up still reac
   const next = ask('2', '顺便把 note.md 也写三行')
   h.runtime.receive(next)
   await h.runtime.idle()
-  expect(h.candidates()).toContain(next.id)
+  expect(conversations(h)).toContainEqual(expect.objectContaining({ trigger_id: next.id }))
   // The router attaches it to the ticket that owns the work; the worker then has it, and later messages go back to the router.
   expect(await h.route({ kind: 'attach', ticket_id: ticket.id, trigger_id: next.id })).toMatchObject({ ticket: expect.objectContaining({ ticket_id: ticket.id }) })
   await h.runtime.idle()
@@ -60,7 +61,7 @@ it('keeps the thread subscribed after routing, and a routed follow-up still reac
   const third = ask('3', '今天日记整理好了吗')
   h.runtime.receive(third)
   await h.runtime.idle()
-  expect(h.candidates()).toContain(third.id)
+  expect(conversations(h)).toContainEqual(expect.objectContaining({ trigger_id: third.id }))
 })
 
 it('answers a routed question without a ticket, though the ticket on the thread still subscribes to it', async () => {
@@ -119,12 +120,12 @@ it('runs gateway maintenance outside the main Session while the user chats', asy
   await h.runtime.idle()
   const maintenance = h.runtime.sessions.maintenanceId
   expect(h.candidates()).not.toContain(beat.id)
-  expect(h.relays(maintenance)).toContainEqual(expect.objectContaining({ trigger_id: beat.id }))
+  expect(h.relays(maintenance)).toContainEqual(expect.objectContaining({ kind: 'candidate', trigger_id: beat.id }))
   // The heartbeat is still being judged; a message from the user is not held behind it.
   const next = ask('2', '先帮我看一下明天的安排')
   h.runtime.receive(next)
   await h.runtime.idle()
-  expect(h.candidates()).toContain(next.id)
+  expect(conversations(h)).toContainEqual(expect.objectContaining({ trigger_id: next.id }))
   expect(h.runtime.store.threads.get('everroom:main:host')!.evaluating).toBeTruthy()
   expect(h.runtime.store.threads.get(THREAD)!.evaluating).toBeTruthy()
   expect(h.runtime.chat.snapshot().active?.trigger).toBe(next.id)
@@ -144,6 +145,24 @@ function emit(host: Host, type: string, data: unknown, id = host.runtime.masterI
 function stream(host: Host, frame: object) {
   host.ctx.emit('agent/assistant-stream', { agent: host.agents.get(host.runtime.masterId), frame } as never)
 }
+
+it('keeps routing internal and closes a conversational turn without model tool calls', async () => {
+  h = await started()
+  const trigger = ask('1', '嗯，终于交了')
+  h.runtime.receive(trigger)
+  await h.runtime.idle()
+  const [card] = conversations(h)
+  expect(card).toMatchObject({ thread: THREAD, text: trigger.text, trigger_id: trigger.id })
+  for (const field of ['strength', 'mode', 'batch', 'related_tickets', 'tickets_total']) expect(card).not.toHaveProperty(field)
+  expect(card?.next_action).toContain('no routing or message audit')
+  expect(h.runtime.engine.candidate(trigger.id)?.strength).toBe('explicit')
+  const text = '折腾这么久，今晚能松口气了。'
+  emit(h, 'assistant/message', { message: { content: [{ type: 'text', text }] } })
+  emit(h, 'turn/end', { reason: { kind: 'completed' } })
+  await h.runtime.idle()
+  expect(h.runtime.engine.candidate(trigger.id)).toBeUndefined()
+  expect(h.runtime.store.receipts.get(key('reply', trigger.id, text))).toMatchObject({ status: 'sent', text })
+})
 
 it('delivers the model’s own news opening once and follows up with its result', async () => {
   vi.stubEnv('EVERROOM_WEB_SEARCH_ENABLED', '1')

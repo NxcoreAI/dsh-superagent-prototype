@@ -101,7 +101,8 @@ export class MasterAssessor implements Assessor {
       const candidate = this.host.engine.candidate(triggerId)
       if (candidate?.evalId !== evalId) return
       const first = candidate.triggers[0]
-      await this.host.deliver(`candidate:${evalId}`, JSON.stringify({ kind: 'candidate', ...await this.host.candidateCard(candidate) }), candidate.thread.key,
+      const kind = first && directChat(first) && candidate.strength === 'explicit' ? 'conversation' : 'candidate'
+      await this.host.deliver(`candidate:${evalId}`, JSON.stringify({ kind, ...await this.host.candidateCard(candidate) }), candidate.thread.key,
         first ? { triggerId: first.id, human: first.human } : undefined,
         Array.isArray(first?.meta.images) ? first.meta.images as ImageAttachmentRef[] : undefined)
       this.host.engine.candidateDelivered(evalId)

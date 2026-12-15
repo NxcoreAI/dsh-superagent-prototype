@@ -94,7 +94,7 @@ export class DirectChat {
     if (first?.type !== 'text') return
     let card
     try { card = JSON.parse(first.text) } catch { return }
-    if (card?.kind !== 'candidate' || typeof card.trigger_id !== 'string') return
+    if ((card?.kind !== 'conversation' && card?.kind !== 'candidate') || typeof card.trigger_id !== 'string') return
     const candidate = this.engine.candidate(card.trigger_id)
     if (!candidate || candidate.strength !== 'explicit' || candidate.thread.key !== 'everroom:main') return
     if (message.id !== messageId(key(`candidate:${candidate.evalId}`))) return

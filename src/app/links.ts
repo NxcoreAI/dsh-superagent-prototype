@@ -55,7 +55,6 @@ function referencedTickets(host: LinkHost, trigger: Trigger, known: readonly Tic
 /** Builds the main Session's candidate card with routing metadata, handback history, and related or referenced tickets. */
 export async function candidateCard(host: LinkHost, candidate: Candidate) {
   const primary = candidate.triggers.at(-1)!
-  const settings = host.store.settings()
   const delivered = host.store.triggers.disposition(primary.id)?.fanout ?? []
   const referenced = referencedTickets(host, primary, candidate.tickets)
   // Triggers that a worker Session handed back as outside its ticket's scope, with the worker's reason.
@@ -65,13 +64,15 @@ export async function candidateCard(host: LinkHost, candidate: Candidate) {
   const others = candidate.triggers.filter(trigger => trigger.id !== primary.id)
   const limit = (primary.meta as { host?: unknown } | undefined)?.host === true ? HOST_TRIGGER_CHARS : undefined
   const chat = directChat(primary) && candidate.strength === 'explicit'
-  return { ...triggerMessage(primary, await sourceLink(host, primary), undefined, repliedTo(host, primary), limit), strength: candidate.strength,
-    mode: settings.eval.mode, ...others.length ? { batch: others.map(trigger => triggerCard(trigger)) } : {},
-    ...handedBack.length ? { handed_back: handedBack } : {}, ...relatedTickets(candidate.tickets),
+  return { ...triggerMessage(primary, await sourceLink(host, primary), undefined, repliedTo(host, primary), limit),
+    ...chat ? {} : { strength: candidate.strength, mode: host.store.settings().eval.mode },
+    ...others.length ? { batch: others.map(trigger => triggerCard(trigger)) } : {},
+    ...handedBack.length ? { handed_back: handedBack } : {},
+    ...chat && !candidate.tickets.length ? {} : relatedTickets(candidate.tickets),
     ...(delivered.length ? { delivered_to: delivered } : {}), ...(referenced.length ? { referenced_tickets: referenced.map(ticketCard) } : {}),
     ...(chat && process.env.EVERROOM_WEB_SEARCH_ENABLED === '0' ? { web_search: 'Off in Baud Settings > Connectors > Web search. If live information is required, explain this promptly. Do not retry through other network tools.' } : {}),
     next_action: chat
-      ? 'Answer directly for writing, advice or a quick check. For substantial work, send one specific opening in visible text before tools or in the worker handoff. Skip filler.'
+      ? 'Speak directly to the person in this conversation. For ordinary conversation, reply in plain text; no routing or message audit. For a quick check, answer once. Before substantial work, give one specific opening in visible text before tools or in the worker handoff.'
       : primary.meta.host === true && candidate.thread.key === 'everroom:main:host'
       ? 'Handle this background event here. Record the verdict, then ignore the candidate.'
       : candidate.strength === 'explicit' ? 'Speak first: orchestrator_reply or an accept acknowledgement; then read what the decision needs.'
