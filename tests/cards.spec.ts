@@ -2,6 +2,7 @@ import { expect, it } from 'vitest'
 import { masterPrompt, workerPrompt } from '../src/app/context.ts'
 import { composePrompt, defaultPrompts } from '../src/app/prompts.ts'
 import { bundledSkills, promptFile } from '../src/app/skill-files.ts'
+import { localTimestamp } from '../src/core/index.ts'
 import { TICKET_STATES, decisionCard, decisionDetails, ticketCard, ticketDetails, triggerCard, threadCard } from '../src/app/cards.ts'
 import { key, said, type Decision, type Thread, type Ticket, type Trigger } from '../src/core/index.ts'
 
@@ -152,7 +153,7 @@ const ticket: Ticket = { id: 'ticket-1', title: 'Inspect failing check', decisio
   follows: [{ thread: 'github:42', own: true }] }
 it('shows a trigger and a ticket as cards with a short preview and references to their bodies', () => {
   const card = triggerCard(trigger, { fanout: ['ticket-1'], evalId: 'e1', decisionId: 'd1', at: '' })
-  expect(card).toEqual({ trigger_id: 'request-1', source: 'github', actor: 'alice', thread: 'github:42', human: true, at: '2026-09-09T00:00:00Z',
+  expect(card).toEqual({ trigger_id: 'request-1', source: 'github', actor: 'alice', thread: 'github:42', human: true, at: localTimestamp(trigger.at),
     preview: expect.stringMatching(/^Please inspect the failing check\. Additional context\./), chars: trigger.text.length, read: 'trigger/request-1',
     disposition: { decision_id: 'd1', delivered_to: ['ticket-1'] } })
   expect(card.preview).toHaveLength(160)
@@ -161,7 +162,7 @@ it('shows a trigger and a ticket as cards with a short preview and references to
   const batch = [{ ...trigger, id: 'request-2', text: 'Also the flaky one.' }]
   expect(ticketDetails(ticket, threads, batch)).toEqual({ ticket_id: 'ticket-1', title: 'Inspect failing check',
     state: 'person/review', strength: 'explicit', pr_number: 42, read: 'ticket/ticket-1', trigger_id: 'request-1', decision_id: 'd1',
-    batch: [{ trigger_id: 'request-2', from: 'alice', at: trigger.at, preview: 'Also the flaky one.', read: 'trigger/request-2' }],
+    batch: [{ trigger_id: 'request-2', from: 'alice', at: localTimestamp(trigger.at), preview: 'Also the flaky one.', read: 'trigger/request-2' }],
     threads, directory: '/worktrees/ticket-1', scope: mandate.scope, requested_by: 'alice', inputs: { items: [] },
     assignments: { items: [{ id: 'a1', state: 'running', at: '2026-09-09T00:00:00Z', report: { state: 'ready', at: '', preview: expect.stringMatching(/^The focused/),
       chars: SUMMARY.length, read: 'ticket/ticket-1/report/a1' } }] },

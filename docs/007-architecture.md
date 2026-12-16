@@ -311,6 +311,7 @@ Some generic modules still refer directly to GitHub or Feishu:
 | `src/core/errors.ts` | `UserError` and `USER_ERRORS` |
 | `src/core/reasons.ts` | `Reason`, `REASONS` and `reasonText`: why the core recorded a Decision or set a Trigger aside, by code |
 | `src/core/ids.ts` | `key`: ids derived from their inputs, equal for equal inputs |
+| `src/core/time.ts` | `localTimestamp`: an ISO timestamp in the host zone with its numeric offset, for model-facing cards |
 | `src/core/memory.ts` | `MemoryRepositories`: the Store's repositories in memory, in the Store's order and with its nested rollback, for domain tests |
 | `src/core/index.ts` | The core's exports |
 | `src/app/runtime.ts` | The Runtime, the composition root, with its start and stop |
@@ -425,6 +426,7 @@ Some generic modules still refer directly to GitHub or Feishu:
 | `tests/outbox.spec.ts` | The Outbox on a running Runtime: messages wait while processing is paused or their Source is not installed |
 | `tests/cache.spec.ts` | `TextCache` |
 | `tests/queue.spec.ts` | The Runtime's work through the effect queue, and what earlier versions stored |
+| `tests/time.spec.ts` | Local-offset timestamps for model-facing cards |
 | `tests/followups.spec.ts` | A person's follow-up on a Ticket's Thread: its notice to the main Session, the tools that act on it, what a burst costs; a worker's hand-back and context follow, and the main Session's note |
 | `tests/everroom-direct.spec.ts` | The Everroom chat's `direct` scope: a message on a Thread a Ticket has goes to the router rather than to that Ticket's worker, and a routed follow-up still reaches the Ticket it is attached to |
 | `tests/rooms.spec.ts` | Entity rooms: the id conventions; a room thread's candidate goes to the room's Session; `room_send` and `master_send` wake the other side and write the wall with their author; the room's last sentence returns to the main Session; `since` pointer and resource |

@@ -154,6 +154,8 @@
               maxBytes: 65536
           - id: time-context
             name: '@deepseek-ai/dsh-time-context'
+            config:
+              refreshIntervalMs: 0
           - id: shell
             name: cordis:group
             group: true
