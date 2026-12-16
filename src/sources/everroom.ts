@@ -13,6 +13,7 @@ import { threadKey, type OutboundMessage, type Trigger } from '../core/index.ts'
 import { sourceContext, type SourceContext } from './host.ts'
 import type { ChannelLink, SourceKind } from './kind.ts'
 import { registerActivity, type ActivityEntry, type ActivityLog } from './everroom-activity.ts'
+import { handleOnboarding } from './everroom-onboarding.ts'
 import type { DirectChat } from '../app/direct-chat.ts'
 import { parseEntity, roomOfThread, roomThread, type Author, type Rooms, type RoomSince } from '../app/rooms.ts'
 
@@ -515,6 +516,11 @@ async function handle(ctx: Context, source: SourceContext, token: string, activi
       ...(Array.isArray(input.items) ? { items: input.items } : {}) }
     rooms?.since(room, diff)
     return json(res, 200, { thread: roomThread(room), since: diff.since, items: diff.items?.length ?? 0, ...(rooms ? { pointer: rooms.pointer(room) } : {}) })
+  }
+  if (req.method === 'POST' && url.pathname === '/everroom/onboarding') {
+    let input: Record<string, unknown>
+    try { input = await body(req) } catch (error) { return json(res, 400, { error: String(error instanceof Error ? error.message : error) }) }
+    return handleOnboarding(ctx, token, req, res, input)
   }
   if (req.method !== 'POST' || url.pathname !== '/everroom/messages') return json(res, 404, { error: 'not_found' })
   let input: Record<string, unknown>

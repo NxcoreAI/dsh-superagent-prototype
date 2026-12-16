@@ -131,10 +131,33 @@ it('runs gateway maintenance outside the main Session while the user chats', asy
   expect(h.runtime.chat.snapshot().active?.trigger).toBe(next.id)
   emit(h, 'assistant/message', { message: { content: [{ type: 'text', text: '后台记录' }] } }, maintenance)
   expect(h.runtime.store.db.prepare('SELECT id FROM outbox').all()).toHaveLength(0)
-  const sent = await h.runTool(maintenance, 'orchestrator_reply', { purpose: 'notice', trigger_id: beat.id, text: '社区登录过期了。' })
+  // Maintenance is a worker, not a second user-facing master: it cannot call orchestrator_reply directly.
+  await expect(h.runTool(maintenance, 'orchestrator_reply', { purpose: 'notice', trigger_id: beat.id, text: '社区登录过期了。' })).rejects.toThrow()
+  // Instead it reports upward to the main Session via master_send, and the orchestrator decides whether to notify the user.
+  const reported = await h.runTool(maintenance, 'master_send', { trigger_id: beat.id, text: '社区登录过期了。' })
+  expect(reported).toEqual({ sent: true })
+  await h.runtime.idle()
+  expect(h.runtime.store.db.prepare('SELECT id FROM outbox').all()).toHaveLength(0)
+  expect(h.relays(h.runtime.masterId)).toContainEqual(expect.objectContaining({ kind: 'maintenance_report', from: 'maintenance', trigger_id: beat.id, text: '社区登录过期了。' }))
+  const sent = await h.runTool(h.runtime.masterId, 'orchestrator_reply', { purpose: 'notice', trigger_id: beat.id, text: '社区登录过期了。' })
   expect(sent).toMatchObject({ status: expect.any(String) })
   const notice = h.runtime.store.db.prepare("SELECT value FROM outbox WHERE value ->> '$.text' = ?").get('社区登录过期了。') as { value: string }
   expect(JSON.parse(notice.value).channel).toEqual(beat.channel)
+  // And the orchestrator can push corrections/feedback back into the maintenance Session via maintenance_send.
+  const feedback = await h.runTool(h.runtime.masterId, 'maintenance_send', { text: '用户不参加毕业照，以后这类通知不要再报。' })
+  expect(feedback).toEqual({ sent: true })
+  await h.runtime.idle()
+  const deliveredToMaintenance = h.deliveries.mock.calls
+    .map(([call]) => call)
+    .filter(call => call.sessionId === maintenance)
+    .map(call => call.text)
+  expect(deliveredToMaintenance.some(t => t.includes('来自总管（orchestrator）的反馈') && t.includes('用户不参加毕业照'))).toBe(true)
+  // Maintenance gets its own lean worker role prompt, not the bloated PR/dispatch orchestrator preset.
+  const maintenancePrompt = h.sections.get(maintenance)!({})
+  expect(maintenancePrompt).toContain('Background Maintenance Worker')
+  expect(maintenancePrompt).toContain('master_send')
+  expect(maintenancePrompt).not.toContain('## dispatch')
+  expect(maintenancePrompt).not.toContain('## Delivery requirements')
 })
 
 function emit(host: Host, type: string, data: unknown, id = host.runtime.masterId) {

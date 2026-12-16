@@ -48,6 +48,7 @@ import { sourceContextOf, type SourceContextDeps } from './source-context.ts'
 import type { ResourceHost } from './resources.ts'
 import { mainTools, type MainToolsHost } from './tools/main.ts'
 import { roomTools } from './tools/room.ts'
+import { fromMaster, maintenanceReportRelay, maintenanceTools, type MaintenanceChannel } from './tools/maintenance.ts'
 import { Rooms, roomOfSession, roomOfThread, roomSessionId } from './rooms.ts'
 import { executorTools, type ExecutorToolsHost } from './tools/executor.ts'
 
@@ -131,6 +132,7 @@ export class Runtime extends Service implements SourceHost {
         lifetime: this.lifetime,
         closing: () => this.closing(), environment, memory, chatBusy: () => this.chat.busy, get rooms() { return runtime.rooms },
         tools: (agent, ticket) => ticket ? executorTools(this.toolHost, ticket)
+          : agent.id === sessions.maintenanceId ? maintenanceTools(runtime.toolHost, mainTools(runtime.toolHost, agent))
           : roomOfSession(agent.id) ? roomTools(runtime.toolHost, agent, mainTools(runtime.toolHost, agent)) : mainTools(this.toolHost, agent) })
       const policyChanged: EngineForSettings['policyChanged'] = (from, to, effects) => { this.engine.policyChanged(from, to, effects) }
       this.settings = new Settings({ store, sources, engine: { policyChanged }, health: board, context: ctx, lifetime: this.lifetime, sessions,
@@ -194,7 +196,19 @@ export class Runtime extends Service implements SourceHost {
         get setupProblem() { return setup.problem }, get feishuProblem() { return setup.feishuProblem }, receive: trigger => passes.receive(trigger) }
       const chat = this.chat = new DirectChat(store, engine, outbox)
       this.disposers.push(chat.install(ctx, masterId, () => passes.request()))
-      this.toolHost = { context: ctx, engine, store, prompts, sessions, settings: this.settings, assessor, resources, rooms, chat,
+      const maintenanceChannel: MaintenanceChannel = {
+        send: async text => {
+          const agent = await sessions.ensure(sessions.maintenanceId, machine.stateDir, 'Baud maintenance', 'orchestrator')
+          await sessions.prompt(agent.id, `maintenance-send:${key(text)}-${Date.now()}`, fromMaster(text), 'queue')
+          return { sent: true as const }
+        },
+        report: async (text, triggerId) => {
+          const relay = maintenanceReportRelay(text, triggerId)
+          sessions.relay(relay.id, relay.text)
+          return { sent: true as const }
+        },
+      }
+      this.toolHost = { context: ctx, engine, store, prompts, sessions, settings: this.settings, assessor, resources, rooms, maintenance: maintenanceChannel, chat,
         get github() { return runtime.context({ kind: 'github', health: ['github'] }) },
         requestPass: () => { passes.request() }, sendReplies: () => outbox.sent(),
         quietly: run => { this.quiet++; try { return run() } finally { this.quiet-- } } }

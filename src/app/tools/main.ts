@@ -14,6 +14,7 @@ import type { Settings } from '../settings.ts'
 import type { Store } from '../store.ts'
 import { AcknowledgementSchema, readTool, tool, type Tool } from './tool.ts'
 import { roomOfTrigger, roomSendTool } from './room.ts'
+import { maintenanceSendTool, type MaintenanceChannel } from './maintenance.ts'
 import type { Rooms } from '../rooms.ts'
 import type { DirectChat } from '../direct-chat.ts'
 
@@ -33,6 +34,8 @@ export interface MainToolsHost {
   readonly sessions: Pick<Sessions, 'status' | 'notify' | 'delivery' | 'modelRetry'>
   /** Entity rooms the main Session may write to; absent where the deployment has none. */
   readonly rooms?: Rooms
+  /** Background maintenance worker mailbox; absent where the deployment has none. */
+  readonly maintenance?: MaintenanceChannel
   readonly chat?: DirectChat
   readonly settings: Pick<Settings, 'view' | 'block' | 'save' | 'pause' | 'sync'>
   readonly assessor: Pick<MasterAssessor, 'context' | 'read' | 'decide'>
@@ -170,6 +173,7 @@ export function mainTools(host: MainToolsHost, agent: Agent): Tool[] {
   const resources: MainResourceHost = { ...host.resources, sessions: host.sessions, settings: host.settings }
   return [
     ...(host.rooms ? [roomSendTool({ rooms: host.rooms })] : []),
+    ...(host.maintenance ? [maintenanceSendTool(host.maintenance)] : []),
     readTool('Read one page of a resource the resource parameter lists, such as the ticket list or a ticket. Follow next_offset, and next_resource where a page names one.',
       false, (resource, offset, limit, signal) => readResource(resources, resource, offset, limit, undefined, signal)),
     routeTool(host),
