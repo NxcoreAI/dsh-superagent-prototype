@@ -110,54 +110,32 @@ it('turns gateway image paths into attachment refs, skipping paths that are not 
   } finally { rmSync(dir, { recursive: true, force: true }) }
 })
 
-it('runs gateway maintenance outside the main Session while the user chats', async () => {
+it('runs gateway heartbeats in the main Session while keeping plain text private and letting user chat cut in', async () => {
   h = await started()
   const beat = messageTrigger({ text: 'heartbeat', thread: 'main', id: 'mem-beat-1', host: true }, 'heartbeat')
-  // It waits in its own queue, but whatever the main Session says about it goes to the user's chat.
+  // Heartbeats stay on their own thread key (`main:host`) so DirectChat never publishes their plain text as a user reply,
+  // while their channel still points to `main` for explicit notices.
   expect(beat.threads).toEqual([{ source: 'everroom', id: 'main:host' }])
   expect(beat.channel).toEqual({ source: 'everroom', thread: 'main', address: { thread: 'main' } })
   h.runtime.receive(beat)
   await h.runtime.idle()
-  const maintenance = h.runtime.sessions.maintenanceId
-  expect(h.candidates()).not.toContain(beat.id)
-  expect(h.relays(maintenance)).toContainEqual(expect.objectContaining({ kind: 'candidate', trigger_id: beat.id }))
-  // The heartbeat is still being judged; a message from the user is not held behind it.
+  expect(h.relays(h.runtime.masterId)).toContainEqual(expect.objectContaining({ kind: 'candidate', trigger_id: beat.id }))
+  // Plain text during a heartbeat stays private (never written to outbox).
+  emit(h, 'assistant/message', { message: { content: [{ type: 'text', text: '后台记录' }] } })
+  expect(h.runtime.store.db.prepare('SELECT id FROM outbox').all()).toHaveLength(0)
+  // An explicit notice from the single main Session delivers to the user's main channel.
+  const sent = await h.runTool(h.runtime.masterId, 'orchestrator_reply', { purpose: 'notice', trigger_id: beat.id, text: '社区登录过期了。' })
+  expect(sent).toMatchObject({ status: expect.any(String) })
+  const notice = h.runtime.store.db.prepare("SELECT value FROM outbox WHERE value ->> '$.text' = ?").get('社区登录过期了。') as { value: string }
+  expect(JSON.parse(notice.value).channel).toEqual(beat.channel)
+  // While the heartbeat is still evaluating on `everroom:main:host`, a user message on `everroom:main` is not held behind it in the thread queue.
   const next = ask('2', '先帮我看一下明天的安排')
   h.runtime.receive(next)
   await h.runtime.idle()
   expect(conversations(h)).toContainEqual(expect.objectContaining({ trigger_id: next.id }))
   expect(h.runtime.store.threads.get('everroom:main:host')!.evaluating).toBeTruthy()
   expect(h.runtime.store.threads.get(THREAD)!.evaluating).toBeTruthy()
-  expect(h.runtime.chat.snapshot().active?.trigger).toBe(next.id)
-  emit(h, 'assistant/message', { message: { content: [{ type: 'text', text: '后台记录' }] } }, maintenance)
-  expect(h.runtime.store.db.prepare('SELECT id FROM outbox').all()).toHaveLength(0)
-  // Maintenance is a worker, not a second user-facing master: it cannot call orchestrator_reply directly.
-  await expect(h.runTool(maintenance, 'orchestrator_reply', { purpose: 'notice', trigger_id: beat.id, text: '社区登录过期了。' })).rejects.toThrow()
-  // Instead it reports upward to the main Session via master_send, and the orchestrator decides whether to notify the user.
-  const reported = await h.runTool(maintenance, 'master_send', { trigger_id: beat.id, text: '社区登录过期了。' })
-  expect(reported).toEqual({ sent: true })
-  await h.runtime.idle()
-  expect(h.runtime.store.db.prepare('SELECT id FROM outbox').all()).toHaveLength(0)
-  expect(h.relays(h.runtime.masterId)).toContainEqual(expect.objectContaining({ kind: 'maintenance_report', from: 'maintenance', trigger_id: beat.id, text: '社区登录过期了。' }))
-  const sent = await h.runTool(h.runtime.masterId, 'orchestrator_reply', { purpose: 'notice', trigger_id: beat.id, text: '社区登录过期了。' })
-  expect(sent).toMatchObject({ status: expect.any(String) })
-  const notice = h.runtime.store.db.prepare("SELECT value FROM outbox WHERE value ->> '$.text' = ?").get('社区登录过期了。') as { value: string }
-  expect(JSON.parse(notice.value).channel).toEqual(beat.channel)
-  // And the orchestrator can push corrections/feedback back into the maintenance Session via maintenance_send.
-  const feedback = await h.runTool(h.runtime.masterId, 'maintenance_send', { text: '用户不参加毕业照，以后这类通知不要再报。' })
-  expect(feedback).toEqual({ sent: true })
-  await h.runtime.idle()
-  const deliveredToMaintenance = h.deliveries.mock.calls
-    .map(([call]) => call)
-    .filter(call => call.sessionId === maintenance)
-    .map(call => call.text)
-  expect(deliveredToMaintenance.some(t => t.includes('来自总管（orchestrator）的反馈') && t.includes('用户不参加毕业照'))).toBe(true)
-  // Maintenance gets its own lean worker role prompt, not the bloated PR/dispatch orchestrator preset.
-  const maintenancePrompt = h.sections.get(maintenance)!({})
-  expect(maintenancePrompt).toContain('Background Maintenance Worker')
-  expect(maintenancePrompt).toContain('master_send')
-  expect(maintenancePrompt).not.toContain('## dispatch')
-  expect(maintenancePrompt).not.toContain('## Delivery requirements')
+  expect(h.runtime.engine.candidate(next.id)?.strength).toBe('explicit')
 })
 
 function emit(host: Host, type: string, data: unknown, id = host.runtime.masterId) {
@@ -210,7 +188,11 @@ it('delivers the model’s own news opening once and follows up with its result'
   emit(h, 'assistant/message', { message: { content: [{ type: 'text', text: '查询失败。' }] } })
   emit(h, 'turn/end', { reason: { kind: 'completed' } })
   await h.runtime.idle()
-  expect(h.runtime.store.db.prepare('SELECT id FROM outbox ORDER BY rowid').all()).toEqual([{ id: opening!.id }, { id: key('reply', trigger.id, '查询失败。') }])
+  expect(h.runtime.store.db.prepare('SELECT id FROM outbox ORDER BY rowid').all()).toEqual([
+    { id: opening!.id },
+    { id: key('progress', trigger.id, '1') },
+    { id: key('reply', trigger.id, '查询失败。') },
+  ])
 })
 
 it('gives the model the disabled search state without speaking on its behalf', async () => {
@@ -335,4 +317,36 @@ it('keeps consecutive chat requests separate when several arrived during a looku
   await h.runtime.idle()
   expect(h.runtime.engine.candidate('everroom:2')?.triggers.map(item => item.id)).toEqual(['everroom:2'])
   expect(h.runtime.store.threads.get(THREAD)?.pending).toEqual(['everroom:3'])
+})
+
+it('auto-closes a heartbeat candidate on turn/end so unhandled heartbeats never stall or redeliver', async () => {
+  h = await started()
+  const beat = messageTrigger({ text: 'heartbeat', thread: 'main', id: 'mem-beat-auto-close', host: true }, 'heartbeat')
+  h.runtime.receive(beat)
+  await h.runtime.idle()
+  expect(h.runtime.store.threads.get('everroom:main:host')!.evaluating).toBeTruthy()
+  emit(h, 'assistant/message', { message: { content: [{ type: 'text', text: '已静默处理。' }] } })
+  emit(h, 'turn/end', { reason: { kind: 'completed' } })
+  await h.runtime.idle()
+  expect(h.runtime.store.threads.get('everroom:main:host')!.evaluating).toBeFalsy()
+  expect(h.runtime.engine.candidate(beat.id)).toBeUndefined()
+  expect(h.runtime.store.db.prepare('SELECT id FROM outbox').all()).toHaveLength(0)
+})
+
+it('publishes multiple mid-task progress updates during long work without swallowing them', async () => {
+  h = await started()
+  const trigger = ask('10', '帮我查一下给 Andy 发的简历并核对日期')
+  h.runtime.receive(trigger)
+  await h.runtime.idle()
+  emit(h, 'assistant/message', { message: { content: [{ type: 'text', text: '我去翻下你给 Andy 发的微信记录。' }, { type: 'tool-call', name: 'bash' }] } })
+  emit(h, 'assistant/message', { message: { content: [{ type: 'text', text: '找到简历了，在 12/01 的聊天里，我顺手核对下里面和报名表的年份。' }, { type: 'tool-call', name: 'bash' }] } })
+  emit(h, 'assistant/message', { message: { content: [{ type: 'text', text: '核对完了，简历写的是 2025.09–2025.12。' }] } })
+  emit(h, 'turn/end', { reason: { kind: 'completed' } })
+  const rows = h.runtime.store.db.prepare('SELECT value FROM outbox').all() as { value: string }[]
+  const messages = rows.map(r => JSON.parse(r.value) as { kind: string; text: string })
+  expect(messages.map(m => [m.kind, m.text])).toEqual([
+    ['acknowledgement', '我去翻下你给 Andy 发的微信记录。'],
+    ['progress', '找到简历了，在 12/01 的聊天里，我顺手核对下里面和报名表的年份。'],
+    ['reply', '核对完了，简历写的是 2025.09–2025.12。'],
+  ])
 })

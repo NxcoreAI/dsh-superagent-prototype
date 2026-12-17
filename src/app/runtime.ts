@@ -48,7 +48,6 @@ import { sourceContextOf, type SourceContextDeps } from './source-context.ts'
 import type { ResourceHost } from './resources.ts'
 import { mainTools, type MainToolsHost } from './tools/main.ts'
 import { roomTools } from './tools/room.ts'
-import { fromMaster, maintenanceReportRelay, maintenanceTools, type MaintenanceChannel } from './tools/maintenance.ts'
 import { Rooms, roomOfSession, roomOfThread, roomSessionId } from './rooms.ts'
 import { executorTools, type ExecutorToolsHost } from './tools/executor.ts'
 
@@ -132,7 +131,6 @@ export class Runtime extends Service implements SourceHost {
         lifetime: this.lifetime,
         closing: () => this.closing(), environment, memory, chatBusy: () => this.chat.busy, get rooms() { return runtime.rooms },
         tools: (agent, ticket) => ticket ? executorTools(this.toolHost, ticket)
-          : agent.id === sessions.maintenanceId ? maintenanceTools(runtime.toolHost, mainTools(runtime.toolHost, agent))
           : roomOfSession(agent.id) ? roomTools(runtime.toolHost, agent, mainTools(runtime.toolHost, agent)) : mainTools(this.toolHost, agent) })
       const policyChanged: EngineForSettings['policyChanged'] = (from, to, effects) => { this.engine.policyChanged(from, to, effects) }
       this.settings = new Settings({ store, sources, engine: { policyChanged }, health: board, context: ctx, lifetime: this.lifetime, sessions,
@@ -143,13 +141,13 @@ export class Runtime extends Service implements SourceHost {
       this.assessor = new MasterAssessor({ get engine() { return runtime.engine }, commands, get deployment() { return setup.deployment }, effects,
         settings: () => store.settings(), paused: () => this.paused(), threadContext: trigger => sources.threadContext(trigger),
         deliver: async (id, text, thread, origin, images) => {
-          if (thread === 'everroom:main:host' && !origin?.human) {
-            const maintenance = await sessions.ensure(sessions.maintenanceId, machine.stateDir, 'Baud maintenance', 'orchestrator')
-            return sessions.prompt(maintenance.id, id, text, 'queue', undefined, undefined, images)
-          }
           const room = roomOfThread(thread)
           if (!room) {
-            const mode = thread === 'everroom:main' || this.chat.busy ? 'queue' : 'steer'
+            // Heartbeats always queue quietly behind active turns; human messages on everroom:main steer in between
+            // steps whenever the main Session is running (whether mid-heartbeat or mid-task), and queue when idle.
+            const mode = thread === 'everroom:main:host' ? 'queue'
+              : thread === 'everroom:main' ? (sessions.isRunning(masterId) ? 'steer' : 'queue')
+              : this.chat.busy ? 'queue' : 'steer'
             return sessions.prompt(masterId, id, text, mode, undefined, undefined, images)
           }
           const agent = await this.rooms.open(room)
@@ -196,19 +194,7 @@ export class Runtime extends Service implements SourceHost {
         get setupProblem() { return setup.problem }, get feishuProblem() { return setup.feishuProblem }, receive: trigger => passes.receive(trigger) }
       const chat = this.chat = new DirectChat(store, engine, outbox)
       this.disposers.push(chat.install(ctx, masterId, () => passes.request()))
-      const maintenanceChannel: MaintenanceChannel = {
-        send: async text => {
-          const agent = await sessions.ensure(sessions.maintenanceId, machine.stateDir, 'Baud maintenance', 'orchestrator')
-          await sessions.prompt(agent.id, `maintenance-send:${key(text)}-${Date.now()}`, fromMaster(text), 'queue')
-          return { sent: true as const }
-        },
-        report: async (text, triggerId) => {
-          const relay = maintenanceReportRelay(text, triggerId)
-          sessions.relay(relay.id, relay.text)
-          return { sent: true as const }
-        },
-      }
-      this.toolHost = { context: ctx, engine, store, prompts, sessions, settings: this.settings, assessor, resources, rooms, maintenance: maintenanceChannel, chat,
+      this.toolHost = { context: ctx, engine, store, prompts, sessions, settings: this.settings, assessor, resources, rooms, chat,
         get github() { return runtime.context({ kind: 'github', health: ['github'] }) },
         requestPass: () => { passes.request() }, sendReplies: () => outbox.sent(),
         quietly: run => { this.quiet++; try { return run() } finally { this.quiet-- } } }
@@ -280,7 +266,7 @@ export class Runtime extends Service implements SourceHost {
     this.closingFlag = true; const passes = this.passes.stop(); this.stopped.abort()
     try {
       this.assessor.stop()
-      const ids = [this.masterId, this.sessions.maintenanceId, ...this.store.tickets.list().map(ticket => workerSessionId(ticket.id)), ...this.rooms.sessionIds()]
+      const ids = [this.masterId, ...this.store.tickets.list().map(ticket => workerSessionId(ticket.id)), ...this.rooms.sessionIds()]
       const agents = ids.map(id => this.ctx.agents.get(id as SessionId)).filter((agent): agent is Agent => agent !== undefined)
       for (const agent of agents) agent.cancel({ kind: 'user' }, { keepInbox: true })
       await Promise.allSettled([passes, this.effects.drain(), ...agents.map(agent => agent.whenIdle())])

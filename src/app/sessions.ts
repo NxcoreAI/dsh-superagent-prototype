@@ -101,7 +101,7 @@ function noWait({ name, arguments: input }: { name: string; arguments: unknown }
  * Feeds session events into `RetryHealth` to report model budget waits on the `models` `HealthEntry`, and durably records which prompt revisions each session has worked under in `Store` (`KV.sessions.prompts`) to authorize prompt version reads.
  */
 export class Sessions {
-  get maintenanceId() { return `maintenance-${this.host.masterId}` }
+  /** Session id of the main orchestrator. */
   private readonly agentDelivery: AgentDelivery
   /** Decorated agents mapped to their registered disposers and skill scope until the agent is disposed or `Sessions.dispose()` runs. */
   private readonly bindings = new Map<Agent, SessionBinding>()
@@ -135,7 +135,7 @@ export class Sessions {
     ctx.inject(['agentPresets'], child => {
       child.on('agent-preset/selected', (sessionId, preset) => {
         const ticketId = ticketOfSession(sessionId), agent = ctx.agents.get(sessionId as SessionId)
-        const ours = sessionId === this.host.masterId || sessionId === this.maintenanceId || roomOfSession(sessionId) ? ROUTER_PRESET
+        const ours = sessionId === this.host.masterId || roomOfSession(sessionId) ? ROUTER_PRESET
           : ticketId && this.host.store.tickets.get(ticketId) ? WORKER_PRESET : undefined
         if (!ours || preset === ours || !agent) return
         const presets = child.get('agentPresets') as { select(agent: Agent, preset: string): Promise<string> }
@@ -168,6 +168,10 @@ export class Sessions {
     ctx.permissionPresets.set(result.agent.session, 'danger-full-access')
     await ctx.sessionController.rename({ sessionId: id as SessionId, title })
     return result.agent
+  }
+  /** Whether `sessionId` is currently executing a turn. */
+  isRunning(sessionId: string): boolean {
+    return this.ctx.agents.get(sessionId as SessionId)?.status === 'running'
   }
   /** Returns whether `sessionId` already holds the message delivered under `requestId`, or `false` if the session does not exist. */
   async holds(sessionId: string, requestId: string): Promise<boolean> {
@@ -248,11 +252,10 @@ export class Sessions {
   private async decorate(agent: Agent): Promise<void> {
     if (this.bindings.has(agent)) return
     const host = this.host
-    const maintenance = agent.id === this.maintenanceId
     const master = agent.id === host.masterId
-    const room = master || maintenance ? undefined : roomOfSession(agent.id)
-    const ticket = master || maintenance || room ? undefined : this.ticketOf(agent)
-    if (!master && !maintenance && !ticket && !room) { this.limitSubagent(agent); return }
+    const room = master ? undefined : roomOfSession(agent.id)
+    const ticket = master || room ? undefined : this.ticketOf(agent)
+    if (!master && !ticket && !room) { this.limitSubagent(agent); return }
     const binding: SessionBinding = { disposers: [] }
     this.bindings.set(agent, binding)
     this.retryHealth.restore(agent.id, agent.session.snapshotEvents())
@@ -269,25 +272,11 @@ export class Sessions {
         +   '回他只有一个动作：room_reply(text)。你这样说的话才会出现在这条对话里；不寄，就只是你自己在想。每条消息都要有一个回复，哪怕只是「我还不知道」；写要对他说的内容本身，不要复述你做了什么。\n\n'
         +   '要单独告诉总管的事用 master_send：那是给总管的私信，不会出现在这个房间；需要派人做的事，就在这句里说清楚。\n\n'
         + `${host.rooms?.pointer(room) ?? '## 自上次以来\n用户刚看过这个对象，之后没有新变化。'}\n` : ''
-      if (maintenance) {
-        const memory = host.memory?.text(undefined) ?? ''
-        const role = `## Role: Background Maintenance Worker
-You are Baud's background maintenance worker, NOT the main user-facing conversation.
-Your plain text is private and never shown to the user. You do not have \`orchestrator_reply\`.
-
-### How to work & communicate with the orchestrator
-1. **Work the backlog quietly**: update Today, briefs, people, matters, and cursors using \`baud …\` commands.
-2. **Check main-chat context before assuming**: before creating high-priority matters from group notices or deciding whether to alert the user, run \`baud messages list --limit 15\` to see what the user and orchestrator recently discussed, decided, or ruled out in the main chat.
-3. **Report upward with \`master_send\` (never talk to the user directly)**: call \`master_send(text, trigger_id)\` ONLY when something is genuinely worth telling the user or needs the orchestrator's judgment. Include concrete facts with source/time, what you already updated, your recommendation, and the heartbeat \`trigger_id\`. Keep routine maintenance silent.
-4. **Act on orchestrator feedback**: messages prefixed with \`【来自总管（orchestrator）的反馈，这不是用户说的话】\` carry authoritative user-aligned corrections or decisions. Internalize them immediately and close or fix any mistaken matters you created.
-5. **Finish each heartbeat**: record \`baud verdict …\`, then close the heartbeat candidate with \`orchestrator_route\` (\`kind: "ignore"\`).`
-        return `[dsh-superagent prompt revision ${version.revision}]\n${role}${memory ? `\n\n${memory}` : ''}`
-      }
       const composed = host.prompts.compose(version.config, master ? 'orchestrator' : room ? 'room' : 'worker', current ? host.environment(current) : undefined)
       // The master's and a room's section is `complete`, so memory goes inside the composed text rather than beside it.
       const memory = host.memory?.text(master || room ? undefined : current) ?? ''
       return `[dsh-superagent prompt revision ${version.revision}]\n${composed}${roomText}\n${current ? mandateInstructions(current.mandate) : ''}${memory}`
-    }, ...(master || maintenance || room ? { complete: true } : {}) }))
+    }, ...(master || room ? { complete: true } : {}) }))
     // A recreated skill scope (e.g. after the skills service restarts) starts empty, so reset `binding.skills` before rebinding.
     const skillScope = agent.ctx.inject(['skills'], scope => {
       binding.scope = scope
@@ -303,7 +292,7 @@ Your plain text is private and never shown to the user. You do not have \`orches
     // Recall for a ticket is collected before its first prompt is assembled, so the section above can render it.
     if (ticket) await host.memory?.prepare(ticket).catch(() => {})
     for (const tool of host.memory?.tools(ticket) ?? []) register(tool.name, tool.description, tool.schema, tool.execute)
-    if (master || maintenance || room) {
+    if (master || room) {
       // 搜索由官方 tool-web 注入；关掉搜索时停用该插件即可，不必在业务层复制工具。
       binding.disposers.push(agent.ctx.tools.guard(execution => noWait(execution, () => this.routed(agent))))
     } else {

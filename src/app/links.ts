@@ -72,9 +72,9 @@ export async function candidateCard(host: LinkHost, candidate: Candidate) {
     ...(delivered.length ? { delivered_to: delivered } : {}), ...(referenced.length ? { referenced_tickets: referenced.map(ticketCard) } : {}),
     ...(chat && process.env.EVERROOM_WEB_SEARCH_ENABLED === '0' ? { web_search: 'Off in Baud Settings > Connectors > Web search. If live information is required, explain this promptly. Do not retry through other network tools.' } : {}),
     next_action: chat
-      ? 'Speak directly to the person in this conversation. For ordinary conversation, reply in plain text; no routing or message audit. For a quick check, answer once. Before substantial work, give one specific opening in visible text before tools or in the worker handoff.'
+      ? 'Speak directly to the person in plain text like a familiar colleague; no routing or message audit. Respond to every pending message the user sent so nothing is missed. For a quick check, answer once; for multi-step work, give one specific opening in visible text before tools and share brief natural progress updates at meaningful milestones before continuing.'
       : primary.meta.host === true && candidate.thread.key === 'everroom:main:host'
-      ? 'Handle this background event here. Record the verdict, then ignore the candidate.'
+      ? 'Handle this background event here. Plain text stays private; use orchestrator_reply (purpose=notice, with this trigger_id) only if truly worth telling the user. Record the verdict.'
       : candidate.strength === 'explicit' ? 'Speak first: orchestrator_reply or an accept acknowledgement; then read what the decision needs.'
       : 'Ignore it with orchestrator_route if the card shows it touches no enabled rule; else assess it with orchestrator_eval, orchestrator_eval_read, then orchestrator_eval_decide.' }
 }
