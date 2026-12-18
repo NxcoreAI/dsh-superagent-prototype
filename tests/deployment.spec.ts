@@ -50,6 +50,12 @@ describe('configuration schema', () => {
     expect(() => Config(minimal({ stateDir: 'relative/dir' }))).toThrow()
     expect(() => Config(minimal({ stateDir: '~/dir' }))).toThrow()
   })
+  it('accepts Windows absolute paths for stateDir (drive letter with slash or backslash)', () => {
+    expect(machineOf(Config(minimal({ stateDir: 'C:\\Users\\Ada\\AppData\\Roaming\\baud\\state' }))).stateDir)
+      .toBe('C:\\Users\\Ada\\AppData\\Roaming\\baud\\state')
+    expect(machineOf(Config(minimal({ stateDir: 'D:/baud/state' }))).stateDir).toBe('D:/baud/state')
+    expect(() => Config(minimal({ stateDir: 'C:relative' }))).toThrow()
+  })
   it('names keys the configuration does not define, and where the values of older keys live now', () => {
     const raw = minimal({ repository: 'acme/widgets', repositoryPath: '/srv/widgets', blockedCommands: [], author: { name: 'Alice' }, extra: 1 })
     expect(() => machineOf(Config(raw))).toThrow('keys it does not use: repository (now on the GitHub Source), repositoryPath (now in the prepare command of the Execution settings), blockedCommands (now in the Execution settings), author (now prompt text), extra;')
