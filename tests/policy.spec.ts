@@ -490,3 +490,13 @@ describe('bots and events without a sender', () => {
       ['ci', { listedUnaddressed: false, unlistedAddressed: false, unlistedUnaddressed: false }]])
   })
 })
+
+describe('Windows absolute paths in the execution settings', () => {
+  it('accepts a drive-letter working directory and still rejects relative paths', () => {
+    const withDir = (directory: string) => SettingsSchema.parse({ ...base, executor: { ...base.executor, directory } })
+    expect(withDir('C:\\Users\\Ada\\work').executor.directory).toBe('C:\\Users\\Ada\\work')
+    expect(withDir('D:/baud/work').executor.directory).toBe('D:/baud/work')
+    expect(() => withDir('relative/work')).toThrow()
+    expect(() => withDir('C:relative')).toThrow()
+  })
+})
